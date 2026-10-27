@@ -528,7 +528,10 @@ def define_theory_weights_and_corrs(
     )
 
     if args.highptscales:
-        df = df.Define("extra_weight", "MEParamWeightAltSet3[0]")
+        if dataset_name in theory_utils.datasets_largeptscales_nominal:
+            logger.info(f"{dataset_name} has largeptscales as nominal, not reweighted")
+        else:
+            df = df.Define("extra_weight", "MEParamWeightAltSet3[0]")
     df = define_nominal_weight(df)
     df = define_pdf_columns(df, dataset_name, args.pdfs, args.altPdfOnlyCentral)
     df = define_breit_wigner_weights(df, dataset_name)
