@@ -1,317 +1,177 @@
-import os
-import sys
+"""
+Export the PDF part of a rabbit fit result to the self-describing postfit PDF file
+read by postfit-pdf-grids (https://github.com/kdlong/postfit-pdf-grids), which builds
+LHAPDF grids from it. All knowledge of how the fit set up the PDF nuisances (set,
+scale, symmetrization, nuisance names) is here, and written into the file as the
+member weights.
+"""
+
+import re
 
 import h5py
-import lhapdf
 import numpy as np
-from mc2hlib import lh
 
 from rabbit import io_tools
-from wremnants.postprocessing import syst_tools
 from wremnants.utilities import theory_utils
 from wums import logging
 
 logger = logging.child_logger(__name__)
 
+# Version of the postfit-pdf-grids file format written here
+FORMAT_VERSION = 1
 
-def big_matrix(gridlist):
-    """
-    Matrix of (member_i - central) for the grids in gridlist, with gridlist[0] the central.
-    Replaces mc2hlib.lh.big_matrix, which passes one more key than objects to
-    pd.concat and so fails with pandas >= 3.
-    """
-    import pandas as pd
+# Factor of the SymDiff template relative to (up + down) / 2 in rabbit
+_DIFF_FACTORS = {"quadratic": np.sqrt(3), "linear": 1.0}
 
-    central_value = gridlist[0]
-    X = pd.concat(gridlist[1:], axis=1, keys=range(1, len(gridlist))).subtract(
-        central_value, axis=0
+
+def pdf_settings_from_meta(meta, pdf=None):
+    """
+    The PDF set, scale and symmetrization used in the fit, from the fit result
+    metadata, matching rabbit_theory_helper.add_pdf_uncertainty.
+    pdf (a theory_utils.pdfMap key) overrides the set from the metadata.
+    """
+    input_meta = meta["meta_info_input"]
+    fit_args = input_meta["meta_info"]["args"]
+    if pdf is None:
+        pdfs = input_meta.get("meta_info_input", {}).get("args", {}).get("pdfs")
+        if not pdfs:
+            raise ValueError(
+                "No PDF set in the fit result metadata, it must be specified"
+            )
+        pdf = pdfs[0]
+
+    pdf_info = theory_utils.pdf_info_map("Zmumu_2016PostVFP", pdf)
+    if pdf_info["combine"] not in ["symHessian", "asymHessian"]:
+        raise NotImplementedError(
+            f"PDF uncertainty type {pdf_info['combine']} of {pdf} is not supported"
+        )
+    symmetric = pdf_info["combine"] == "symHessian"
+
+    scale = fit_args["scalePdf"]
+    if scale == -1.0:
+        scale = theory_utils.pdf_inflation_factor(pdf_info, fit_args["noi"])
+    scale *= pdf_info.get("scale", 1)
+
+    symmetrization = None if symmetric else fit_args["symmetrizePdfUnc"]
+    if not symmetric and symmetrization not in ["average", *_DIFF_FACTORS]:
+        raise NotImplementedError(
+            f"PDF symmetrization {symmetrization} is not linear in the nuisance parameters"
+        )
+    if symmetric and fit_args.get("pdfUncFromCorr", False):
+        raise NotImplementedError(
+            "Symmetric PDF sets from theory corrections use different nuisance names"
+        )
+
+    return dict(
+        pdf=pdf,
+        pdf_info=pdf_info,
+        symmetric=symmetric,
+        scale=scale,
+        symmetrization=symmetrization,
+        no_symmetrize=fit_args.get("noSymmetrize"),
     )
-    if np.any(X.isnull()) or X.shape[0] != len(central_value):
-        raise ValueError("Incompatible grid specifications")
-    return X
 
 
-class PostfitPdfHelper(object):
-    def __init__(self):
-        pass
+def pdf_parameters(pdf_info, symmetric, symmetrization=None, no_symmetrize=None):
+    """
+    Nuisance names of the PDF parameters and their member weights W, of shape
+    (n_parameters, n_members): the template of parameter i is sum_j W_ij (f_j - f_0).
+    Follows the naming of theory_utils.pdfNames(A)symHessian and the symmetrization
+    of rabbit.tensorwriter.
+    """
+    n_members = pdf_info["entries"] - 1
+    suffix = pdf_info["name"].replace("pdf", "")
 
-    def get_pdf_covariance(self):
-        """
-        Abstract-like method: Each child class must implement how
-        to extract the raw covariance and parameter names.
-        """
-        raise NotImplementedError("Subclasses must implement get_pdf_covariance")
+    if symmetric:
+        # pdfNamesSymHessian names member m pdf{m+1}; pdf1 is the central member
+        names = [f"pdf{m + 1}{suffix}" for m in range(1, n_members + 1)]
+        return names, np.eye(n_members)
 
-    def _init_lhapdf_attributes(self, pdf_name):
-        """Initialize LHAPDF-derived attributes (n_hessian, symm_errors, etc.) from a PDF set name."""
-        self.pdf_name = pdf_name
-        pdf_set = lhapdf.getPDFSet(pdf_name)
-        error_info = pdf_set.errorInfo
-        if error_info.coreType not in ["hessian", "symmhessian"]:
-            raise ValueError(
-                f"Unsupported PDF error type: {error_info.coreType}. Only Hessian PDFs are supported."
-            )
-        self.symm_errors = error_info.coreType == "symmhessian"
-        self.n_hessian = error_info.nmemCore
-        flavors = pdf_set.mkPDF(0).flavors()
-        self.max_nf = max((abs(f) for f in flavors if abs(f) <= 6), default=5)
-        self.photon = 22 in flavors
-
-    def get_postfit_eigenvectors(self):
-        r"""
-        Common logic for all fitters to compute scaled eigenvectors.
-        Calculates $V \sqrt{\max(\lambda, 0)}$.
-        """
-        cov_matrix, _ = self.get_pdf_covariance()
-
-        # Linear algebra: eigh is optimized for symmetric matrices (covariance)
-        eigv, V = np.linalg.eigh(cov_matrix)
-
-        # Apply sqrt(eigenvalues) to the rotation matrix
-        return V * np.sqrt(np.maximum(eigv, 0))
-
-    def get_pdf_matrix(self):
-        """
-        Load the base PDF grids, build the scaled Hessian difference matrix,
-        and apply symmetrization if needed. Returns (matrix, grids, central_pdf_path).
-        """
-        central_pdf_path = "/".join([lhapdf.paths()[0], self.pdf_name, self.pdf_name])
-        # Read every member's grid values from file. Evaluating them with LHAPDF
-        # (as mc2hlib's load_all_replicas does) gives the upper-subgrid value at
-        # subgrid boundaries, which is wrong for PDFs discontinuous at thresholds
-        grids = [
-            lh.load_replica_2(i, central_pdf_path)[1] for i in range(self.n_hessian + 1)
-        ]
-
-        # Big matrix is hessian_i - central, scaled up by pdf_scale
-        matrix = big_matrix(grids) * self.pdf_scale
-
-        if not self.symm_errors:
-            logger.info(
-                f"Applying symmetrization {self.pdf_symm} to PDF uncertainties."
-            )
-            matrix = syst_tools.symmetrize_unc_matrix(
-                matrix, self.pdf_nuisances, self.pdf_symm
-            )
-
-        return matrix, grids, central_pdf_path
-
-    def compute_postfit_matrix(self):
-        """Compute the postfit PDF matrix and new central value."""
-        K = self.get_postfit_eigenvectors()
-        matrix, grids, central_pdf_path = self.get_pdf_matrix()
-        new_central = grids[0] + np.sum(self.pdf_pulls * matrix, axis=1)
-        postfit_matrix = matrix.dot(K).add(new_central, axis=0)
-        return postfit_matrix, new_central, central_pdf_path
-
-    def write_grids(
-        self, central_pdf_path, outfolder, fitlabel, lhaid, postfit_matrix, central_grid
+    if n_members % 2:
+        raise ValueError(
+            f"Odd number of members ({n_members}) for asymmetric set {pdf_info['name']}"
+        )
+    base_names = [f"pdf{k}{suffix}" for k in range(1, n_members // 2 + 1)]
+    if no_symmetrize is not None and (
+        not no_symmetrize
+        or any(re.search(p, n) for p in no_symmetrize for n in base_names)
     ):
-        """Write postfit PDF grids to disk in LHAPDF format."""
-        scale_label = (
-            "unscaled"
-            if self.pdf_scale == 1
-            else f"uncx{self.pdf_scale:.1f}".replace(".", "p")
-        )
-        new_pdf = f"{os.path.basename(central_pdf_path)}_{fitlabel}_{scale_label}"
-
-        outdir = os.path.join(outfolder, new_pdf)
-        if not os.path.exists(outdir):
-            logger.info(f"Creating output folder {outdir}")
-            os.makedirs(outdir)
-
-        outbase = "/".join([outdir, new_pdf])
-        with open(central_pdf_path + ".info", "r") as inn, open(
-            outbase + ".info", "w"
-        ) as out:
-            in_setdesc = False
-            for l in inn.readlines():
-                if l.find("SetDesc:") >= 0:
-                    in_setdesc = True
-                    out.write(
-                        f'SetDesc: "{self.pdf_name} modified by CMS mW postfit covariance, with prefit pdf unc scaled by {self.pdf_scale}. Produced by the command {" ".join(sys.argv)}"\n'
-                    )
-                    continue
-                if in_setdesc:
-                    # Skip continuation lines (start with space); stop when next key is reached
-                    if l and l[0] == " ":
-                        continue
-                    else:
-                        in_setdesc = False
-                if l.find("SetIndex:") >= 0:
-                    out.write(f"SetIndex: {lhaid}\n")
-                elif l.find("NumMembers:") >= 0:
-                    out.write(f"NumMembers: {postfit_matrix.shape[-1] + 1}\n")
-                elif l.find("ErrorType") >= 0:
-                    out.write(f"ErrorType: symmhessian\n")
-                elif l.find("ErrorConfLevel") >= 0:
-                    out.write(f"ErrorConfLevel: 68.26894921370858\n")
-                else:
-                    out.write(l)
-
-        lh.write_replica(
-            0, outbase, b"PdfType: 'central'\nFormat: lhagrid1\n", central_grid
-        )
-        for column in postfit_matrix.columns:
-            header = b"PdfType: 'error'\nFormat: lhagrid1\n"
-            lh.write_replica(column + 1, outbase, header, postfit_matrix[column])
-        logger.info(f"Wrote PDF grids to {outbase}")
-
-
-class RabbitPostfitPdfHelper(PostfitPdfHelper):
-    def __init__(self, fitresult_path, pseudoData=None):
-        super().__init__()
-        self.fitresult = None
-        self.pdf_nuisances = None
-        self.pdf_pulls = None
-        self.path = fitresult_path
-        self.pseudoData = pseudoData
-
-        # Rabbit-specific attributes
-        self.meta = None
-        self.pdf_name = None
-        self.pdf_scale = 1.0
-        self.pdf_symm = None
-        self.symm_errors = False
-        self.n_hessian = 0
-        self.max_nf = 5
-        self.photon = False
-
-        self._load_and_parse()
-
-    def _load_and_parse(self):
-        """Handles the specific I/O for Rabbit fit results."""
-        self.fitresult, self.meta = io_tools.get_fitresult(
-            self.path, meta=True, result=self.pseudoData
+        raise NotImplementedError(
+            "PDF nuisances were forced asymmetric with --noSymmetrize"
         )
 
-        # Extract PDF metadata (the nested dictionary traversal)
-        input_meta = self.meta.get("meta_info_input", {})
-        input_args = input_meta.get("meta_info_input", {}).get("args", {})
+    # pdfNamesAsymHessian: members (2k-1, 2k) are pdf{k}Down, pdf{k}Up.
+    # rabbit uses logkup = log(up/nom), logkdown = -log(down/nom), so to first order
+    # SymAvg = (up - down) / 2 and SymDiff = factor * (up + down) / 2
+    names = []
+    weights = []
+    for k, name in enumerate(base_names):
+        down, up = 2 * k, 2 * k + 1
+        avg = np.zeros(n_members)
+        avg[[down, up]] = [-0.5, 0.5]
+        if symmetrization == "average":
+            names.append(name)
+            weights.append(avg)
+            continue
 
-        if input_args and "pdfs" in input_args:
-            pdf_input = input_args["pdfs"][0]
-            pdf_info = theory_utils.pdf_info_map("Zmumu_2016PostVFP", pdf_input)
-            self.pdf_name = pdf_info["lha_name"]
-
-            # Validation with LHAPDF
-            pdf_set = lhapdf.getPDFSet(self.pdf_name)
-            error_info = pdf_set.errorInfo
-            if error_info.coreType not in ["hessian", "symmhessian"]:
-                raise ValueError(
-                    f"Unsupported PDF error type: {error_info.coreType}. Only Hessian PDFs are supported."
-                )
-            self.symm_errors = error_info.coreType == "symmhessian"
-            self.n_hessian = error_info.nmemCore
-
-            flavors = pdf_set.mkPDF(0).flavors()
-            self.max_nf = max((abs(f) for f in flavors if abs(f) <= 6), default=5)
-            self.photon = 22 in flavors
-
-            # Read scaling and symmetrization settings from the fit metadata
-            fit_args = input_meta.get("meta_info", {}).get("args", {})
-            self.pdf_symm = fit_args.get("symmetrizePdfUnc")
-            raw_scale = fit_args.get("scalePdf", -1)
-            if raw_scale == -1:
-                # 'noi' is not stored directly in fit_args; infer from fit flags
-                noi = fit_args.get("noi")
-                if noi is None:
-                    if fit_args.get("fitAlphaS", False):
-                        noi = ["alphaS"]
-                    else:
-                        noi = ["wmass"]
-                self.pdf_scale = theory_utils.pdf_inflation_factor(pdf_info, noi)
-                logger.info(
-                    f"Using default inflation factor from theory_utils: {self.pdf_scale}"
-                )
-            else:
-                self.pdf_scale = raw_scale
-            self.pdf_scale *= pdf_info.get("scale", 1)
-            logger.info(f"Scaling PDF uncertainties by {self.pdf_scale}")
-
-        # Determine the nuisance labels and pulls (handling the pdf1 duplicate)
-        self.pdf_nuisances, self.pdf_pulls = self._extract_nuisance_labels_and_pulls()
-
-    def _extract_nuisance_labels_and_pulls(self):
-        """Rabbit-specific logic for filtering PDF nuisances, returns labels and pulls."""
-        regex = r"pdf\d+"
-        labels, pulls, _ = io_tools.get_pulls_and_constraints(
-            self.fitresult, keep_nuisances=regex
-        )
-
-        if pulls.size - 1 == self.n_hessian:
-            logger.warning("Duplicate pdf1 detected. Filtering.")
-            labels, pulls, _ = io_tools.get_pulls_and_constraints(
-                self.fitresult, keep_nuisances=r"pdf(?![1][^\d])\d+"
-            )
-        return labels, pulls
-
-    def get_pdf_covariance(self):
-        """Implementation of the base class requirement for Rabbit."""
-        cov_obj = self.fitresult["cov"].get()
-        var_names = np.array(cov_obj.axes["parms_x"])
-
-        mask = np.isin(var_names, self.pdf_nuisances)
-        cov_values = cov_obj.values()[np.ix_(mask, mask)]
-
-        return cov_values, var_names
-
-    def get_channel_vals_and_errors(self, fit_types, chan):
-        """Read PDF x*f(x) values and symmetric errors from fit result channels."""
-        values = []
-        errors = []
-        for fit in fit_types:
-            h = self.fitresult["mappings"]["BaseMapping"]["channels"][chan][
-                f"hist_{fit}_inclusive"
-            ].get()
-            val = h.values()
-            err = np.sqrt(h.variances())
-            values.append(val)
-            errors.append([err, err])
-        return values, errors
+        diff = np.zeros(n_members)
+        diff[[down, up]] = 0.5 * _DIFF_FACTORS[symmetrization]
+        names.extend([f"{name}SymAvg", f"{name}SymDiff"])
+        weights.extend([avg, diff])
+    return names, np.array(weights)
 
 
-class SimplePostfitPdfHelper(PostfitPdfHelper):
-    def __init__(self, path):
-        super().__init__()
-        self.path = path
-        self.pdf_name = None
-        self.pdf_scale = 1.0
-        self.pdf_symm = None
-        self.pdf_nuisances = None
-        self.pdf_pulls = None
-        self.symm_errors = False
-        self.n_hessian = 0
-        self.max_nf = 5
-        self.photon = False
-        self._cov = None
+def postfit_parameters(fitresult, names):
+    """Postfit values and covariance of the named parameters, in the given order."""
 
-        self._load_and_parse()
-
-    def _load_and_parse(self):
-        """Load covariance, pulls, labels, and metadata from the simple HDF5 format."""
-        with h5py.File(self.path, "r") as f:
-            self._cov = f["covariance"][:]
-            self.pdf_pulls = f["pulls"][:]
-            self.pdf_nuisances = f["labels"][:].astype(str)
-            self.pdf_name = f.attrs["pdf_name"]
-            self.pdf_scale = f.attrs["pdf_scale"]
-            self.pdf_symm = f.attrs["pdf_symm"]
-
-        # Derive LHAPDF-dependent attributes from pdf_name
-        pdf_set = lhapdf.getPDFSet(self.pdf_name)
-        error_info = pdf_set.errorInfo
-        if error_info.coreType not in ["hessian", "symmhessian"]:
+    def indices(labels):
+        lookup = {l: i for i, l in enumerate(labels)}
+        missing = [n for n in names if n not in lookup]
+        if missing:
             raise ValueError(
-                f"Unsupported PDF error type: {error_info.coreType}. Only Hessian PDFs are supported."
+                f"{len(missing)} PDF nuisances not found in the fit result, e.g. {missing[:3]}"
             )
-        self.symm_errors = error_info.coreType == "symmhessian"
-        self.n_hessian = error_info.nmemCore
+        return [lookup[n] for n in names]
 
-        flavors = pdf_set.mkPDF(0).flavors()
-        self.max_nf = max((abs(f) for f in flavors if abs(f) <= 6), default=5)
-        self.photon = 22 in flavors
+    h_parms = fitresult["parms"].get()
+    pulls = h_parms.values()[indices(np.array(h_parms.axes["parms"]))]
 
-    def get_pdf_covariance(self):
-        """Return the stored PDF covariance matrix and nuisance labels."""
-        return self._cov, self.pdf_nuisances
+    h_cov = fitresult["cov"].get()
+    idx = indices(np.array(h_cov.axes["parms_x"]))
+    covariance = h_cov.values()[np.ix_(idx, idx)]
+    return pulls, covariance
+
+
+def write_postfit_pdf_file(path, fitresult_path, pdf=None, result=None, **metadata):
+    """Write the postfit PDF file for a rabbit fit result; returns the PDF settings."""
+    fitresult, meta = io_tools.get_fitresult(fitresult_path, meta=True, result=result)
+    settings = pdf_settings_from_meta(meta, pdf)
+    names, weights = pdf_parameters(
+        settings["pdf_info"],
+        settings["symmetric"],
+        settings["symmetrization"],
+        settings["no_symmetrize"],
+    )
+    pulls, covariance = postfit_parameters(fitresult, names)
+    logger.info(
+        f"{len(names)} PDF parameters for {settings['pdf_info']['lha_name']}, "
+        f"symmetrization {settings['symmetrization']}, scale {settings['scale']}"
+    )
+
+    with h5py.File(path, "w") as f:
+        f.create_dataset("covariance", data=covariance)
+        f.create_dataset("pulls", data=pulls)
+        f.create_dataset(
+            "labels", data=np.array(names, dtype=h5py.special_dtype(vlen=str))
+        )
+        f.create_dataset("member_weights", data=weights)
+        f.attrs["format_version"] = FORMAT_VERSION
+        f.attrs["pdf_name"] = settings["pdf_info"]["lha_name"]
+        f.attrs["pdf_scale"] = settings["scale"]
+        f.attrs["fitresult"] = fitresult_path
+        if settings["symmetrization"] is not None:
+            f.attrs["pdf_symmetrization"] = settings["symmetrization"]
+        for key, value in metadata.items():
+            if value is not None:
+                f.attrs[key] = value
+    return settings
