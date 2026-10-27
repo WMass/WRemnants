@@ -57,10 +57,6 @@ def pdf_settings_from_meta(meta, pdf=None):
         raise NotImplementedError(
             f"PDF symmetrization {symmetrization} is not linear in the nuisance parameters"
         )
-    if symmetric and fit_args.get("pdfUncFromCorr", False):
-        raise NotImplementedError(
-            "Symmetric PDF sets from theory corrections use different nuisance names"
-        )
 
     return dict(
         pdf=pdf,
