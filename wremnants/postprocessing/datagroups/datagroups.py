@@ -634,6 +634,7 @@ class Datagroups(object):
                     logger.debug(
                         f"Forcing group member {member.name} to read the nominal hist for syst {syst}"
                     )
+                usedNominal = False
                 try:
                     h = self.readHist(baseName, member, read_syst)
                     foundExact = True
@@ -643,6 +644,7 @@ class Datagroups(object):
                             f"{str(e)}. Using nominal hist {self.nominalName} instead"
                         )
                         h = self.readHist(self.nominalName, member, "")
+                        usedNominal = True
                     else:
                         logger.warning(str(e))
                         continue
@@ -661,7 +663,9 @@ class Datagroups(object):
                             f"No operation for member {i}: {member.name}/{procName}"
                         )
 
-                if preOpMap and member.name in preOpMap:
+                # the preOp acts on the variation; a member without it enters with
+                # its nominal, i.e. without variation (broadcast when summed)
+                if preOpMap and member.name in preOpMap and not usedNominal:
                     logger.debug(
                         f"Applying preOp to {member.name}/{procName} after loading"
                     )
