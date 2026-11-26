@@ -340,6 +340,18 @@ datasets_largeptscales_nominal = [
     "Zmumu2to10_2016PostVFP",
 ]
 
+# datasets whose MiNNLO QCD scale uncertainties by helicity (qcdScaleByHelicity) use their
+# own helicity cross sections instead of the W or Z ones: the 2-10 GeV DY sample has a
+# different scale choice (largeptscales) and is below the mass range of the Z file.
+# Maps the dataset to the key of make_helicity_smoothing_helpers and the file (in
+# data_dir/angularCoefficients) with its helicity cross sections from w_z_gen_dists.py
+datasets_own_helicity_xsecs = {
+    "Zmumu2to10_2016PostVFP": "Zmumu2to10",
+}
+own_helicity_xsecs_files = {
+    "Zmumu2to10": "w_z_helicity_xsecs_Zmumu2to10_largeptscales.hdf5",
+}
+
 
 def pdf_info_map(dataset, pdfset):
     infoMap = pdfMap_private2026 if dataset in private2026_pdf_datasets else pdfMap

@@ -30,6 +30,14 @@ parser.add_argument(
     help="Skip the conversion of helicity helicity_xsecs to angular coeff fractions",
 )
 parser.add_argument(
+    "--massZgenBins",
+    type=float,
+    nargs="+",
+    default=[10, 60.0, 120.0, 13000],
+    help="Bin edges of the generator Z mass in the nominal and helicity cross section "
+    "histograms, e.g. '2 10' for the 2-10 GeV low-mass DY sample",
+)
+parser.add_argument(
     "--propagatePDFstoHelicity",
     action="store_true",
     help="Propagate PDF uncertainties to helicity xsecs",
@@ -181,7 +189,7 @@ axis_chargel_gen = hist.axis.Regular(
 
 # axis_massWgen = hist.axis.Variable([4.0, 13000.0], name="massVgen")
 axis_massWgen = hist.axis.Variable([0, 75, 80, 85, 120.0, 13000], name="massVgen")
-axis_massZgen = hist.axis.Variable([10, 60.0, 120.0, 13000], name="massVgen")
+axis_massZgen = hist.axis.Variable(args.massZgenBins, name="massVgen")
 
 theory_corrs = [*args.theoryCorr, *args.ewTheoryCorr]
 procsWithTheoryCorr = [d.name for d in datasets if d.name in samples.vprocs]
@@ -221,7 +229,9 @@ def build_graph(df, dataset):
     ]  # in samples.zprocs
 
     if isW or isZ:
-        helicity_smoothing_helpers = helicity_smoothing_helpers_procs[dataset.name[0]]
+        helicity_smoothing_helpers = theory_corrections.get_helicity_smoothing_helpers(
+            helicity_smoothing_helpers_procs, dataset.name
+        )
     else:
         helicity_smoothing_helpers = {}
 

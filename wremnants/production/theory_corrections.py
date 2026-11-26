@@ -1179,7 +1179,41 @@ def make_helicity_smoothing_helpers(
                 )
             )
 
+    # datasets with their own helicity cross sections: only the QCD scale uncertainty
+    for key, fname in theory_utils.own_helicity_xsecs_files.items():
+        if "qcdScale" not in corrs:
+            break
+        filename = f"{common.data_dir}/angularCoefficients/{fname}"
+        if not os.path.isfile(filename):
+            logger.warning(
+                f"No helicity cross sections {filename} for {key}, its QCD scale "
+                "uncertainties by helicity are not made"
+            )
+            continue
+        helicity_smoothing_helpers_procs[key] = {
+            "qcdScale": make_qcd_uncertainty_helper_by_helicity(
+                is_z=True,
+                filename=filename,
+                rebin_ptVgen=False,
+                return_tensor=True,
+            )
+        }
+
     return helicity_smoothing_helpers_procs
+
+
+def helicity_smoothing_label(dataset_name):
+    """Key of make_helicity_smoothing_helpers for a dataset: its own entry, or W / Z"""
+    return theory_utils.datasets_own_helicity_xsecs.get(dataset_name, dataset_name[0])
+
+
+def get_helicity_smoothing_helpers(
+    helicity_smoothing_helpers_procs, dataset_name, default=None
+):
+    """The helicity smoothing helpers of a dataset (see helicity_smoothing_label)"""
+    return helicity_smoothing_helpers_procs.get(
+        helicity_smoothing_label(dataset_name), default
+    )
 
 
 def make_qcd_uncertainty_helper_by_helicity(

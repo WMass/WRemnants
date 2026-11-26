@@ -298,10 +298,16 @@ class TheoryHelper(object):
                     transition=self.transitionUnc,
                 )
 
+    def own_minnlo_scale_processes(self):
+        """Processes with their own MiNNLO scale uncertainties, uncorrelated with the
+        W and Z ones: the low-mass DY (no QCD theory corrections, own scale choice)"""
+        return self.datagroups.procGroups.get("z_lowmass_samples", [])
+
     def add_fixed_order_unc(self):
         if self.minnlo_unc and self.minnlo_unc not in ["none", None]:
             # sigma_-1 uncertainty is covered by scetlib-dyturbo uncertainties if they are used
             helicities_to_exclude = None if self.resumUnc == "minnlo" else [-1]
+            self.add_own_minnlo_scale_unc()
             for sample_group in ["signal_samples_inctau", "single_v_nonsig_samples"]:
                 if self.datagroups.procGroups.get(sample_group, None):
                     # two sets of nuisances, one binned in ~10% quantiles, and one inclusive in pt
@@ -336,6 +342,36 @@ class TheoryHelper(object):
                         symmetrize=self.theory_symmetrize,
                     )
 
+    def add_own_minnlo_scale_unc(self):
+        """MiNNLO scale uncertainties by helicity of the processes in
+        own_minnlo_scale_processes, one set of nuisances each. They include sigma_UL
+        (helicity -1): there is no resummed prediction for these processes."""
+        for proc in self.own_minnlo_scale_processes():
+            if "Pt" in self.minnlo_unc and not self.args.muRmuFPolVar:
+                fine_pt_binning = binning.ptV_binning[::2]
+                nptfine = len(fine_pt_binning) - 1
+                scale_inclusive = np.sqrt((nptfine - 1) / nptfine)
+                self.add_minnlo_scale_uncertainty(
+                    "z_lowmass_samples",
+                    extra_name="fine",
+                    rebin_pt=fine_pt_binning,
+                    scale=self.minnlo_scale,
+                    symmetrize=self.theory_symmetrize,
+                    processes=[proc],
+                    label=proc,
+                )
+            else:
+                scale_inclusive = 1.0
+            self.add_minnlo_scale_uncertainty(
+                "z_lowmass_samples",
+                extra_name="inclusive",
+                rebin_pt=[binning.ptV_binning[0], binning.ptV_binning[-1]],
+                scale=scale_inclusive * self.minnlo_scale,
+                symmetrize=self.theory_symmetrize,
+                processes=[proc],
+                label=proc,
+            )
+
     def add_minnlo_scale_uncertainty(
         self,
         sample_group,
@@ -345,14 +381,29 @@ class TheoryHelper(object):
         pt_min=None,
         scale=1.0,
         symmetrize="quadratic",
+        processes=None,
+        label=None,
     ):
+        """MiNNLO QCD scale uncertainties of sample_group, or of the given processes
+        with nuisance names from label. Without processes, the processes with their
+        own uncertainties (own_minnlo_scale_processes) are left out of the group."""
         if not sample_group or sample_group not in self.datagroups.procGroups:
             logger.warning(
                 f"Skipping QCD scale syst '{self.minnlo_unc}' for group '{sample_group}.' No process to apply it to"
             )
             return
 
-        group_name = f"QCDscale{self.sample_label(sample_group)}"
+        if processes is None:
+            own = self.own_minnlo_scale_processes()
+            processes = [sample_group]
+            if any(p in own for p in self.datagroups.procGroups[sample_group]):
+                processes = [
+                    p for p in self.datagroups.procGroups[sample_group] if p not in own
+                ]
+            if not processes:
+                return
+
+        group_name = f"QCDscale{label if label else self.sample_label(sample_group)}"
         base_name = f"{group_name}{extra_name}"
 
         pt_binned = "Pt" in self.minnlo_unc
@@ -456,7 +507,7 @@ class TheoryHelper(object):
                 preOp=preop,
                 preOpArgs=preop_args,
                 symmetrize=symmetrize,
-                processes=[sample_group],
+                processes=processes,
                 groups=[
                     group_name,
                     "QCDscale",
@@ -487,7 +538,7 @@ class TheoryHelper(object):
                     ),
                     preOpArgs=preop_args,
                     symmetrize=symmetrize,
-                    processes=[sample_group],
+                    processes=processes,
                     groups=[
                         group_name,
                         "QCDscale",
