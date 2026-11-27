@@ -4,9 +4,9 @@ This is the Low PU data set taken at 13 TeV with an integrated luminosity of abo
 
 from wremnants.utilities import common
 
-lumijson = f"{common.data_dir}/lowPU/Cert_306896-307082_13TeV_PromptReco_Collisions17_JSON_LowPU_lowPU_suppressedHighPULS.txt"
-lumicsv_mu = f"{common.data_dir}/lowPU/bylsoutput_HLT_HIMu17_Full.csv"
-lumicsv_el = f"{common.data_dir}/lowPU/bylsoutput_HLT_HIEle20_Full.csv"
+lumijson = f"{common.data_dir}/Cert_306896-307082_13TeV_PromptReco_Collisions17_JSON_LowPU_suppressedHighPULS.txt"
+lumicsv_mu = f"{common.data_dir}/bylsoutput_2017H_HLT_HIMu17.csv"
+lumicsv_el = f"{common.data_dir}/bylsoutput_2017H_HLT_HIEle20.csv"
 
 dataDict = {
     "HighEGJet_2017H": {
