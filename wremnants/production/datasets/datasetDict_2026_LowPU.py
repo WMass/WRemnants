@@ -1,9 +1,11 @@
 from wremnants.utilities import common
 
 # TODO: update lumi JSON and CSV paths once 2026 low-PU run files are available
-lumijson = f"{common.data_dir}/lowPU/lowpu_certified_lumis_normtag_filtered.json"
-lumicsv_mu = f"{common.data_dir}/lowPU/bylsoutput_2026_LowPU.csv"
-lumicsv_el = f"{common.data_dir}/lowPU/TODO_bylsoutput_HLT_EG_2026.csv"
+lumijson = (
+    f"{common.data_dir}/Cert_402536-403214_13p6TeV_2026_LowPU_normtagFiltered_JSON.txt"
+)
+lumicsv_mu = f"{common.data_dir}/bylsoutput_2026_LowPU.csv"
+lumicsv_el = f"{common.data_dir}/TODO_bylsoutput_HLT_EG_2026.csv"
 
 dataDict = {
     # TODO: update filepaths once dataset locations are known
