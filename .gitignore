@@ -159,3 +159,6 @@ cython_debug/
 *.png
 *.hdf5
 *.root
+
+# W 5TeV plots
+/rabbit_results/
