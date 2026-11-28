@@ -351,7 +351,14 @@ def build_graph(df, dataset):
 
     hist_w_pt_plus = df_plus.HistoBoost("w_pt_plus",[axis_w_pt], ["w_pt", "nominal_weight"])
     hist_w_pt_minus = df_minus.HistoBoost("w_pt_minus",[axis_w_pt],["w_pt", "nominal_weight"])
-
+    hist_wpt_mueta_plus = df_plus.HistoBoost("wpt_mueta_plus", [axis_w_pt, axis_mu_eta],
+        ["w_pt", "mu_eta", "nominal_weight"])
+    hist_wpt_mueta_minus = df_minus.HistoBoost("wpt_mueta_minus", [axis_w_pt, axis_mu_eta],
+        ["w_pt", "mu_eta", "nominal_weight"])
+    hist_mupt_eta_plus = df_plus.HistoBoost("mupt_eta_plus", [axis_mu_pt, axis_mu_eta],
+        ["mu_pt", "mu_eta", "nominal_weight"])
+    hist_mupt_eta_minus = df_minus.HistoBoost("mupt_eta_minus", [axis_mu_pt, axis_mu_eta],
+        ["mu_pt", "mu_eta", "nominal_weight"])
 
     results += [
         hist_nLepton,
@@ -363,6 +370,10 @@ def build_graph(df, dataset):
         hist_w_pt_plus,
         hist_w_pt_minus,
         # hist_w_y,
+        hist_wpt_mueta_plus,
+        hist_wpt_mueta_minus,
+        hist_mupt_eta_plus,
+        hist_mupt_eta_minus,
         
         hist_deepmet_pt,
 
@@ -402,7 +413,7 @@ def build_graph(df, dataset):
         hist_wpt_mueta_minus_pdfas_corr = df_minus.HistoBoost("wpt_mueta_minus_minnlo_pdfas_Corr",[axis_w_pt, axis_mu_eta], 
             ["w_pt", "mu_eta", "pdfCT18ZASWeights_tensor"],tensor_axes=[axis_pdfas_vars])
         hist_mu_abcd_pdfas_corr = df.HistoBoost("mu_abcd_minnlo_pdfas_Corr", abcd_axes,
-                ["abcd_pt","abcd_eta","abcd_charge","abcd_dxy","abcd_relIso","w_mt","pdfCT18ZASWeights_tensor"],tensor_axes=[axis_pdfas_vars])
+            ["abcd_pt","abcd_eta","abcd_charge","abcd_dxy","abcd_relIso","w_mt","pdfCT18ZASWeights_tensor"],tensor_axes=[axis_pdfas_vars])
         hist_mupt_eta_plus_pdfas_corr = df_plus.HistoBoost("mupt_eta_plus_minnlo_pdfas_Corr",[axis_mu_pt, axis_mu_eta],
             ["mu_pt", "mu_eta", "pdfCT18ZASWeights_tensor"],tensor_axes=[axis_pdfas_vars])
         hist_mupt_eta_minus_pdfas_corr = df_minus.HistoBoost("mupt_eta_minus_minnlo_pdfas_Corr",[axis_mu_pt, axis_mu_eta],
