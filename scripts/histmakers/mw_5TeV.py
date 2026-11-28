@@ -9,6 +9,8 @@ parser, initargs = parsing.common_parser(analysis_label)
 parser.add_argument("--flavor", default="mu", choices=["mu"], help="Lepton flavor")
 parser = parsing.set_parser_default(parser, "pdfs", ["ct18z"])
 
+# This is the 5 TeV low-PU analysis: default to the 5 TeV era (2017G)
+parser.set_defaults(era="2017G")
 args = parser.parse_args()
 print("analysis_label =", analysis_label)
 print("era =", args.era)
