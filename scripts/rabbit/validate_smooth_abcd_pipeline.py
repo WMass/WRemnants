@@ -230,14 +230,6 @@ def load_params(params_file):
         smoothing_axis = f["smoothing_axis_name"][()].decode()
         outer_shape = tuple(f["outer_shape"][()])
 
-        if "d_norm_factors" not in f:
-            raise RuntimeError(
-                "Params file does not contain d_norm_factors. "
-                "Regenerate it with the updated regen_smoothing_params_abcd.py."
-            )
-
-        d_norm_factors = np.asarray(f["d_norm_factors"][()], dtype=float)
-
     if not np.isfinite(params).all():
         raise RuntimeError(
             f"Params contain non-finite values: nan={np.isnan(params).sum()}, inf={np.isinf(params).sum()}"
@@ -247,14 +239,9 @@ def load_params(params_file):
     if params.shape[0] != expected:
         raise RuntimeError(f"Params length mismatch: got {params.shape[0]}, expected {expected}")
 
-    if d_norm_factors.shape != (n_outer,):
-        raise RuntimeError(
-            f"d_norm_factors shape mismatch: got {d_norm_factors.shape}, expected ({n_outer},)"
-        )
-
     q = params.reshape(3, n_outer, order + 1)
 
-    return q, order, n_outer, smoothing_axis, outer_shape, d_norm_factors
+    return q, order, n_outer, smoothing_axis, outer_shape
 
 
 def plot_region(outdir, x, target, reco, title, fname):
@@ -301,7 +288,7 @@ def main():
     axes = list(h_fake.axes.name)
     values = h_fake.view(flow=False).value
 
-    q, order, n_outer, params_smoothing_axis, outer_shape, d_norm_factors = load_params(args.params)
+    q, order, n_outer, params_smoothing_axis, outer_shape = load_params(args.params)
 
     if params_smoothing_axis != args.smoothingAxis:
         raise RuntimeError(
@@ -329,20 +316,6 @@ def main():
         for outer_bins in outer_bin_combinations
     ]
 
-    selected_d_norm_factors = np.asarray(
-        [d_norm_factors[iouter] for iouter in outer_flat_indices],
-        dtype=float,
-    )
-
-    if (
-        not np.isfinite(selected_d_norm_factors).all()
-        or np.any(selected_d_norm_factors <= 0.0)
-    ):
-        raise RuntimeError(
-            "Invalid D normalization factor(s) for selected outer bins: "
-            f"{selected_d_norm_factors}"
-        )
-
     x, T = make_chebyshev_matrix(h_fake.axes[args.smoothingAxis], order)
 
     print("\n=== Inputs ===")
@@ -363,13 +336,6 @@ def main():
             f"{dict(zip(outer_axes, outer_bin_combinations[0]))}"
         )
         print(f"outer flat index: {outer_flat_indices[0]}")
-        print(f"D normalization factor: {selected_d_norm_factors[0]}")
-    else:
-        print(
-            "D normalization factor min/max: "
-            f"{selected_d_norm_factors.min()} / "
-            f"{selected_d_norm_factors.max()}"
-        )
     print(f"order: {order}")
     print(f"T shape: {T.shape}")
     print(f"params shape: {q.shape}")
@@ -445,18 +411,11 @@ def main():
     # Predicted signal-like region from SmoothABCD:
     # D = A_model * C_model / B_model = B_phys * C_phys / A_phys
     #
-    # When integrating over an outer axis, construct and normalize D
-    # separately in every outer category, then sum the resulting curves.
-    # This preserves the category-dependent ABCD relation and kappa_D.
+    # Compute the ABCD ratio in each outer bin before summing.
     D_seed = np.zeros(len(x), dtype=float)
     D_pred_raw = np.zeros(len(x), dtype=float)
-    D_pred = np.zeros(len(x), dtype=float)
 
-    for outer_bins, outer_flat, d_norm_factor in zip(
-        outer_bin_combinations,
-        outer_flat_indices,
-        selected_d_norm_factors,
-    ):
+    for outer_bins, outer_flat in zip(outer_bin_combinations, outer_flat_indices):
         D_seed += get_region(
             before_floor,
             axes,
@@ -479,21 +438,18 @@ def main():
         )
 
         D_pred_raw += D_pred_raw_category
-        D_pred += d_norm_factor * D_pred_raw_category
 
     print("\n=== ABCD-predicted D region ===")
     print(f"D seed integral: {D_seed.sum()}")
     print(f"Raw D ABCD pred integral: {D_pred_raw.sum()}")
     print(f"Raw D pred / D seed: {D_pred_raw.sum() / D_seed.sum()}")
-    print(f"Normalized D pred integral: {D_pred.sum()}")
-    print(f"Normalized D pred / D seed: {D_pred.sum() / D_seed.sum()}")
 
     plot_region(
         args.outdir,
         x,
         D_seed,
-        D_pred,
-        f"D_phys seed compared to normalized ABCD prediction, {selection_label}",
+        D_pred_raw,
+        f"D_phys seed compared to raw ABCD prediction, {selection_label}",
         "D_phys_abcd_prediction.png",
     )
 
