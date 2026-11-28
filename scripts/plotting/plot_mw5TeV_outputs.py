@@ -442,7 +442,7 @@ def make_2d_datamc_plot(
         plot_tools.save_pdf_and_png(outdir, basename, fig=fig)
 
 def resolve_variation_histname(histname, variation):
-    suffix = f"_{variation}"
+    suffix = {"alphaS": "_minnlo_pdfas_Corr", "pdf": "_minnlo_pdfvars_Corr"}[variation]
 
     if histname.endswith(suffix):
         return histname
@@ -451,11 +451,8 @@ def resolve_variation_histname(histname, variation):
 
 
 def variation_axis_name(variation):
-    if variation == "alphaS":
-        return "alphaS"
-
-    if variation == "pdf":
-        return "pdf"
+    if variation in ("alphaS", "pdf"):
+        return "vars"
 
     raise RuntimeError(f"Unknown variation type: {variation}")
 
@@ -768,16 +765,16 @@ def make_variation_plot(infile, outdir, histname, samples, variation, xlabel, xl
         )
 
     if variation == "alphaS":
-        required = ["central", "alphaSUp", "alphaSDown"]
+        required = [central_label, ALPHAS_UP_LABEL, ALPHAS_DOWN_LABEL]
         missing = [label for label in required if label not in hists_by_label]
 
         if missing:
             raise RuntimeError(f"Missing alphaS labels {missing}. Available labels are {labels}")
 
         make_alphaS_plot(
-            hists_by_label["central"],
-            hists_by_label["alphaSUp"],
-            hists_by_label["alphaSDown"],
+            h_central,
+            hists_by_label[ALPHAS_UP_LABEL],
+            hists_by_label[ALPHAS_DOWN_LABEL],
             histname,
             outdir,
             xlabel,
