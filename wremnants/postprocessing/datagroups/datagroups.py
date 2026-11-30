@@ -1698,6 +1698,15 @@ class Datagroups(object):
         if pair and symmetrize not in modes:
             self.recordMCStatFoldReason(f"symmetrize={symmetrize}", proc, name)
             return False
+        # Sparse split-logk only supports symmetric responses. Linear/quadratic
+        # each yield two symmetric responses in writers that advertise support.
+        if (
+            pair
+            and self.writer.sparse
+            and symmetrize not in ("average", "conservative", "linear", "quadratic")
+        ):
+            self.recordMCStatFoldReason("sparse asymmetric", proc, name)
+            return False
         for h, h_folds in zip(
             *((hists, hists_folds) if pair else ([hists], [hists_folds]))
         ):
