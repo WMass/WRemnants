@@ -223,22 +223,18 @@ def dump_smoothing_params(
     In the simultaneous ABCD fit the nonprompt process is filled with ``OnesSelector``, so ``mc_template = 1`` 
     and the polynomial must carry the full absolute scale --> the Chebyshev intercept (T_0) is kept.
 
-    The saved array has shape (5 * n_outer * (order+1),) with the layout [A_params, B_params, C_params].
+    The saved vector has length ``3 * n_outer * (order + 1)`` and stores
+    contiguous blocks ``[A_model, B_model, C_model]``. Each block is flattened
+    in C order from shape ``(n_outer, order + 1)``: outer bin first, then
+    increasing Chebyshev degree.
 
-    Flat ABCD index ordering for the 3 regions with signal_region=False
-    (FakeSelector1DABCD, with flow=True, after y-axis flip so tight iso is last):
-        0=A (high relIso, high dxy), 1=B (low relIso, high dxy),
-        2=C  (high relIso, low dxy) <-- application region?
-    Note: signal_region=False drops flat index 3 = D (low relIso, low dxy = signal region), which is rabbit's predicted region.
+    The physical-region mapping, with bin indices written as (dxy, relIso), is:
+        A_model <- physical B (1, 0): high dxy, low relIso.
+        B_model <- physical A (1, 1): high dxy, high relIso.
+        C_model <- physical C (0, 1): low dxy, high relIso.
 
-    Histselections ↔ SmoothABCD model name mapping:
-        histsel "application region" (high relIso + low dxy) = C_model (free)
-        histsel "signal region"      (low relIso + low dxy) = D_model (predicted)
-
-    Mapping to model order [A=0, B=1, C=2]:
-        model_A  ← sideband flat 2
-        model_B  ← sideband flat 3
-        model_C  ← sideband flat 4
+    Physical D (0, 0) has no coefficient block. Its ABCD prediction comes from
+    ``A_model * C_model / B_model`` before any optional yield correction.
     """
 
     h_fakes = make_fake_hist_from_file(
