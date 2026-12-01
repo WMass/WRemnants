@@ -47,29 +47,6 @@ datasets = getDatasets(
 # Theory Corrections 
 # ===================
 
-# import lz4.frame
-# import pickle
-
-# theory_corrs = args.theoryCorr
-# theory_corr_base = f"{common.data_dir}/TheoryCorrections/5020GeV"
-
-# change (pull WMUNU5020GeV when availible)
-
-# def load_corr_hist_5020(filename, proc, histname):
-#     """5020 GeV pickles use ZMUMU5020GEV keys and legacy hist names."""
-    # with lz4.frame.open(filename) as f:
-    #     corr = pickle.load(f)
-#     key = histname.replace("scetlib_dyturbo_LatticeNP", "scetlib_dyturboLatticeNP")
-    # key = key.replace("_minnlo_ratio", "__minnlo_ratio")
-#     return corr["ZMUMU5020GEV"][key]
-
-# theory_corrections.load_corr_hist = load_corr_hist_5020
-# corr_helpers = theory_corrections.load_corr_helpers(
-#     [d.name for d in datasets if d.name in samples.wprocs], 
-#     theory_corrs,
-#     base_dir=theory_corr_base,
-# )
-
 # ------- MiNNLO / CT18Z alphaS weight information --------
 procs_v = [d.name for d in datasets if d.name in samples.vprocs]
 theory_corrs = [*args.theoryCorr, *args.ewTheoryCorr]
