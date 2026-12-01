@@ -850,7 +850,7 @@ RABBIT_INPUT_CONFIGS = {
         "alphaS_hist": "wpt_abcd_minnlo_pdfas_Corr",
         "pdf_hist": "wpt_abcd_minnlo_pdfvars_Corr",
         "x_axis": "w_pt",
-        "selections": {},
+        "selections": {"w_mt": 0},
         "xlabel": r"$p_T^W$ [GeV]",
         "xlim": [0.0, 80.0],
     },
