@@ -32,6 +32,7 @@ mass_min, mass_max = 60, 120
 
 axis_mll = hist.axis.Regular(60, 60, 120, name="mll")
 axis_ptll = hist.axis.Regular(300, 0, 300, name="ptll")
+axis_yll = hist.axis.Regular(50, -2.5, 2.5, name="yll")
 
 axis_ptl = hist.axis.Regular(100, 0.0, 200.0, name="ptl")
 axis_etal = hist.axis.Regular(50, -2.5, 2.5, name="etal")
@@ -115,15 +116,13 @@ def add_generator_histograms(df, results, dataset, helicity_smoothing_helpers):
 
 
 def define_dilepton_kinematics(df):
-    # Preserve the lepton mass convention used in each era's selection.
-    second_mass = 0 if not config.run3 else 1
     df = df.Define(
         "Lep1_mom4",
         "ROOT::Math::PtEtaPhiMVector(Lep_pt[0], Lep_eta[0], Lep_phi[0], Lep_mass[0])",
     )
     df = df.Define(
         "Lep2_mom4",
-        f"ROOT::Math::PtEtaPhiMVector(Lep_pt[1], Lep_eta[1], Lep_phi[1], Lep_mass[{second_mass}])",
+        "ROOT::Math::PtEtaPhiMVector(Lep_pt[1], Lep_eta[1], Lep_phi[1], Lep_mass[1])",
     )
     df = df.Define(
         "ll_mom4",
@@ -173,19 +172,26 @@ def apply_recoil(df, results, dataset):
     )
 
 
-def add_run2_histograms(df, results, axes, cols):
-    lowpu_histmaker.add_trigger_match_histogram(df, results)
-    df = df.Define("nonTrigMatch", "wrem::inverse(trigMatch)")
+def add_lepton_histograms(df, results):
+    lepton_splits = [
+        ("leading", "Lep_pt[0] > Lep_pt[1] ? {lep}[0] : {lep}[1]"),
+        ("subleading", "Lep_pt[0] > Lep_pt[1] ? {lep}[1] : {lep}[0]"),
+        ("plus", "Lep_charge[0] > 0 ? {lep}[0] : {lep}[1]"),
+        ("minus", "Lep_charge[0] > 0 ? {lep}[1] : {lep}[0]"),
+    ]
+    if args.validationHists and df.HasColumn("trigMatch"):
+        lowpu_histmaker.add_trigger_match_histogram(df, results)
+        df = df.Define("nonTrigMatch", "wrem::inverse(trigMatch)")
+        lepton_splits.extend(
+            [("trg", "{lep}[trigMatch]"), ("nontrg", "{lep}[nonTrigMatch]")]
+        )
+
     for field, axis in (("pt", axis_ptl), ("eta", axis_etal)):
         lepton = f"Lep_{field}"
-        for label, expression in (
-            ("leading", "Lep_pt[0] > Lep_pt[1] ? {lep}[0] : {lep}[1]"),
-            ("subleading", "Lep_pt[0] > Lep_pt[1] ? {lep}[1] : {lep}[0]"),
-            ("plus", "Lep_charge[0] > 0 ? {lep}[0] : {lep}[1]"),
-            ("minus", "Lep_charge[0] > 0 ? {lep}[1] : {lep}[0]"),
-            ("trg", "{lep}[trigMatch]"),
-            ("nontrg", "{lep}[nonTrigMatch]"),
-        ):
+        results.append(
+            df.HistoBoost(f"lep_{field}", [axis], [lepton, "nominal_weight"])
+        )
+        for label, expression in lepton_splits:
             column = f"{lepton}_{label}"
             df = df.Define(column, expression.format(lep=lepton))
             results.append(
@@ -193,22 +199,9 @@ def add_run2_histograms(df, results, axes, cols):
                     f"lep_{field}_{label}", [axis], [column, "nominal_weight"]
                 )
             )
-    axis_yll = hist.axis.Regular(50, -2.5, 2.5, name="yll")
-    results.append(df.HistoBoost("yll", [axis_yll], ["yll", "nominal_weight"]))
-    results.append(df.HistoBoost("nominal", axes, [*cols, "nominal_weight"]))
-    results.append(
-        df.HistoBoost("WlikeMET", [axis_wlike_met], ["met_wlike_pt", "nominal_weight"])
-    )
-    results.append(
-        df.HistoBoost("MET", [axis_met], ["MET_corr_rec_pt", "nominal_weight"])
-    )
 
 
-def add_run3_histograms(df, results):
-    axis_recoil_para = hist.axis.Regular(150, -100, 50, name="recoil_para")
-    axis_recoil_perp = hist.axis.Regular(100, -50, 50, name="recoil_perp")
-    axis_recoil_para_qt = hist.axis.Regular(100, -50, 50, name="recoil_para_qt")
-    axis_npv = hist.axis.Regular(15, 0, 15, name="npv")
+def add_met_performance_histograms(df, results):
     df = df.Define(
         "recoil",
         "wrem::compute_recoil_from_met(MET_corr_rec_pt, MET_corr_rec_phi, Lep_pt, Lep_phi, ptll, phill)",
@@ -216,31 +209,26 @@ def add_run3_histograms(df, results):
     df = df.Define("recoil_para", "recoil[0]")
     df = df.Define("recoil_perp", "recoil[1]")
     df = df.Define("recoil_para_qt", "recoil_para + ptll")
-
-    results.append(
-        df.HistoBoost("met", [axis_met], ["MET_corr_rec_pt", "nominal_weight"])
-    )
-    results.append(
-        df.HistoBoost("met_wlike", [axis_wlike_met], ["met_wlike_pt", "nominal_weight"])
-    )
-    results.append(
-        df.HistoBoost(
-            "recoil_para", [axis_recoil_para], ["recoil_para", "nominal_weight"]
-        )
-    )
-    results.append(
-        df.HistoBoost(
-            "recoil_perp", [axis_recoil_perp], ["recoil_perp", "nominal_weight"]
-        )
-    )
-    results.append(
-        df.HistoBoost(
+    for name, axis, column in (
+        (
+            "recoil_para",
+            hist.axis.Regular(150, -100, 50, name="recoil_para"),
+            "recoil_para",
+        ),
+        (
+            "recoil_perp",
+            hist.axis.Regular(100, -50, 50, name="recoil_perp"),
+            "recoil_perp",
+        ),
+        (
             "recoil_para_qt",
-            [axis_recoil_para_qt],
-            ["recoil_para_qt", "nominal_weight"],
-        )
-    )
-    results.append(df.HistoBoost("npv", [axis_npv], ["PV_npvsGood", "nominal_weight"]))
+            hist.axis.Regular(100, -50, 50, name="recoil_para_qt"),
+            "recoil_para_qt",
+        ),
+        # The recoil calibration's --recoilHists already books a different npv histogram.
+        ("met_npv", hist.axis.Regular(15, 0, 15, name="npv"), "PV_npvsGood"),
+    ):
+        results.append(df.HistoBoost(name, [axis], [column, "nominal_weight"]))
 
 
 def build_graph(df, dataset):
@@ -272,32 +260,34 @@ def build_graph(df, dataset):
     )
     df = df.Define("met_wlike_pt", "met_wlike_TV2.Mod()")
 
+    histograms = (("nominal", axes, cols), ("transverseMass", axes_mt, cols_mt))
+    for name, hist_axes, hist_cols in histograms:
+        results.append(df.HistoBoost(name, hist_axes, [*hist_cols, "nominal_weight"]))
+
+    add_lepton_histograms(df, results)
     for name, axis, column in (
-        ("lep_pt", axis_ptl, "Lep_pt"),
-        ("lep_eta", axis_etal, "Lep_eta"),
         ("mll", axis_mll, "mll"),
         ("ptll", axis_ptll, "ptll"),
-        ("transverseMass", axis_mt, "transverseMass"),
+        ("yll", axis_yll, "yll"),
+        ("MET", axis_met, "MET_corr_rec_pt"),
+        ("WlikeMET", axis_wlike_met, "met_wlike_pt"),
     ):
         results.append(df.HistoBoost(name, [axis], [column, "nominal_weight"]))
 
-    if not config.run3:
-        add_run2_histograms(df, results, axes, cols)
-        histograms = (("nominal", axes, cols), ("transverseMass", axes_mt, cols_mt))
-        df = lowpu_histmaker.add_systematics(
-            df,
-            results,
-            dataset,
-            args,
-            config,
-            corr_helpers,
-            helicity_helpers,
-            recoil,
-            histograms,
-            "Z",
-        )
-    else:
-        add_run3_histograms(df, results)
+    if args.metPerformance:
+        add_met_performance_histograms(df, results)
+    df = lowpu_histmaker.add_systematics(
+        df,
+        results,
+        dataset,
+        args,
+        config,
+        corr_helpers,
+        helicity_helpers,
+        recoil,
+        histograms,
+        "Z",
+    )
 
     if args.unfolding and args.poiAsNoi and dataset.group == base_group:
         unfolder_z.add_poi_as_noi_histograms(df, results, axes, cols)

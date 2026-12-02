@@ -58,7 +58,9 @@ class Datagroups(object):
         self.era = args.get("era")
         if mode is None:
             analysis_script = os.path.basename(self.getScriptCommand().split()[0])
-            self.mode = common.analysis_label(analysis_script, self.era)
+            self.mode = common.analysis_label(
+                analysis_script, self.era, met_performance=args.get("metPerformance")
+            )
         else:
             if mode not in common.mode_map.values():
                 raise ValueError(

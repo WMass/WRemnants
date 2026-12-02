@@ -18,10 +18,14 @@ class LowPUConfig:
     w_pt_max: int
 
     def output_name(self, args, boson):
-        if not self.run3:
-            return f"m{boson.lower()}_lowPU_{args.flavor}.hdf5"
-        prefix = {"W": "w_lowpu26", "Z": "met_performance_lowpu"}[boson]
-        return f"{prefix}_{args.flavor}_{args.met}.hdf5"
+        if boson == "W":
+            if self.run3:
+                return f"w_lowpu26_{args.flavor}_{args.met}.hdf5"
+            return f"mw_lowPU_{args.flavor}.hdf5"
+
+        era = f"_{args.era}_{args.met}" if self.run3 else ""
+        mode = "_metPerformance" if args.metPerformance else ""
+        return f"mz_lowPU_{args.flavor}{era}{mode}.hdf5"
 
 
 def parse_args(analysis_label, boson):
@@ -59,6 +63,11 @@ def parse_args(analysis_label, boson):
             )
     else:
         parser.add_argument("--flavor", choices=["mumu", "ee"], default="mumu")
+        parser.add_argument(
+            "--metPerformance",
+            action="store_true",
+            help="Add MET recoil-component and vertex-count histograms",
+        )
         parser.set_defaults(
             aggregateGroups=["Diboson", "Top", "Wtaunu", "Wmunu", "Wenu"]
         )
