@@ -746,65 +746,80 @@ jobs:
           scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py 
           --rebin 2 --baseName transverseMass --hists mt -p ee -o $WEB_DIR -f $PLOT_DIR/lowPU $HIST_FILE_EE
 
-  lowpu-2026-smoke:
+  lowpu-2026:
     # Set this repository variable to a runner-accessible NanoAOD root with
     # LowPU2026/Data/Muon and LowPU/2023_PUAVE5 signal samples.
     if: ${{ vars.LOWPU_2026_DATA_PATH != '' }}
     runs-on: [self-hosted, linux, x64]
-    needs: linting
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        include:
-          - channel: W
-            histmaker: mw_lowPU
-            simulation: Wplusmunu
-            output: w_lowpu26_mu_RawPFMET.hdf5
-            histogram: nominal
-            met_performance: "false"
-          - channel: Z
-            histmaker: mz_lowPU
-            simulation: Zmumu
-            output: mz_lowPU_mumu_2026_LowPU_RawPFMET.hdf5
-            histogram: MET
-            met_performance: "false"
-          - channel: Z MET
-            histmaker: mz_lowPU
-            simulation: Zmumu
-            output: mz_lowPU_mumu_2026_LowPU_RawPFMET_metPerformance.hdf5
-            histogram: MET
-            met_performance: "true"
-    name: Low-PU 2026 smoke test (${{ matrix.channel }})
+    needs: setenv
+    timeout-minutes: ${{ fromJSON(needs.setenv.outputs.JOB_TIMEOUT) }}
+    env:
+      DATA_PATH: ${{ vars.LOWPU_2026_DATA_PATH }}
+      WREMNANTS_OUTDIR: ${{ needs.setenv.outputs.WREMNANTS_OUTDIR }}
+      WEB_DIR: ${{ needs.setenv.outputs.WEB_DIR }}
+      PLOT_DIR: ${{ needs.setenv.outputs.PLOT_DIR }}/lowPU/2026
+      NTHREADS: ${{ needs.setenv.outputs.NTHREADS }}
+      MAX_FILES: ${{ needs.setenv.outputs.MAX_FILES }}
+      W_HIST_FILE: ${{ needs.setenv.outputs.WREMNANTS_OUTDIR }}/w_lowpu26_mu_RawPFMET.hdf5
+      Z_HIST_FILE: ${{ needs.setenv.outputs.WREMNANTS_OUTDIR }}/mz_lowPU_mumu_2026_LowPU_RawPFMET_metPerformance.hdf5
     steps:
       - uses: actions/checkout@v5
         with:
           submodules: 'recursive'
           lfs: 'true'
 
-      - name: Run and validate the histmaker
-        env:
-          DATA_PATH: ${{ vars.LOWPU_2026_DATA_PATH }}
-          HISTMAKER: ${{ matrix.histmaker }}
-          SIMULATION: ${{ matrix.simulation }}
-          OUTPUT: ${{ matrix.output }}
-          HISTOGRAM: ${{ matrix.histogram }}
-          MET_PERFORMANCE: ${{ matrix.met_performance }}
+      - name: lowpu 2026 w mu analysis
+        run: >-
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/histmakers/mw_lowPU.py
+          --era 2026_LowPU --dataPath "$DATA_PATH" --excludeProcs QCD
+          -o "$WREMNANTS_OUTDIR" -j "$NTHREADS" --maxFiles "$MAX_FILES" --forceDefaultName
+
+      - name: lowpu 2026 w mu plot ptW
+        run: >-
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py
+          --fakeEstimation simple --fakeSmoothingMode binned --hists ptW
+          -o "$WEB_DIR" -f "$PLOT_DIR" -p mu "$W_HIST_FILE"
+          variation --varName nominal_uncorr --varLabel MiNNLO --colors red
+
+      - name: lowpu 2026 w mu plot lepton pt and eta
+        run: >-
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py
+          --fakeEstimation simple --fakeSmoothingMode binned --baseName lep_pt_eta --hists pt eta
+          -o "$WEB_DIR" -f "$PLOT_DIR" -p mu "$W_HIST_FILE"
+
+      - name: lowpu 2026 w mu plot mt
+        run: >-
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py
+          --fakeEstimation simple --fakeSmoothingMode binned --rebin 2 --baseName transverseMass --hists mt
+          -o "$WEB_DIR" -f "$PLOT_DIR" -p mu "$W_HIST_FILE"
+
+      - name: lowpu 2026 z mumu analysis
+        run: >-
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/histmakers/mz_lowPU.py
+          --era 2026_LowPU --dataPath "$DATA_PATH" --metPerformance --excludeProcs QCD
+          -o "$WREMNANTS_OUTDIR" -j "$NTHREADS" --maxFiles "$MAX_FILES" --forceDefaultName
+
+      - name: lowpu 2026 z mumu plot ptll and yll
+        run: >-
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py
+          --yscale 1.3 --hists ptll yll -o "$WEB_DIR" -f "$PLOT_DIR" -p mumu "$Z_HIST_FILE"
+          variation --varName nominal_uncorr --varLabel MiNNLO --colors red
+
+      - name: lowpu 2026 z mumu plot mll and mt
         run: |
-          outdir=$(mktemp -d)
-          trap 'rm -rf -- "$outdir"' EXIT
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py \
+            --baseName mll --hists mll -o "$WEB_DIR" -f "$PLOT_DIR" -p mumu "$Z_HIST_FILE"
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py \
+            --baseName transverseMass --hists mt --rebin 2 -o "$WEB_DIR" -f "$PLOT_DIR" -p mumu "$Z_HIST_FILE"
 
-          mode=()
-          histograms=("$HISTOGRAM")
-          if [[ "$MET_PERFORMANCE" == "true" ]]; then
-            mode=(--metPerformance)
-            histograms+=(recoil_para recoil_perp recoil_para_qt met_npv)
-          fi
-
-          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh "scripts/histmakers/$HISTMAKER.py" \
-            --era 2026_LowPU --dataPath "$DATA_PATH" --filterProcs Muon_2026_LowPU "$SIMULATION" \
-            --maxFiles 1 --noScaleToData --forceDefaultName -j 1 -o "$outdir" "${mode[@]}"
-          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/ci/check_lowpu_2026_output.py \
-            "$outdir/$OUTPUT" "$SIMULATION" "${histograms[@]}"
+      - name: lowpu 2026 z mumu plot MET and recoil
+        run: |
+          for hist in MET WlikeMET recoil_para recoil_perp recoil_para_qt; do
+            scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py \
+              --baseName "$hist" --hists "$hist" -o "$WEB_DIR" -f "$PLOT_DIR" -p mumu "$Z_HIST_FILE"
+          done
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py \
+            --baseName met_npv --hists npv -o "$WEB_DIR" -f "$PLOT_DIR" -p mumu "$Z_HIST_FILE"
 
   lowpu-combined-unfolding:
     runs-on: [self-hosted, linux, x64]
@@ -1756,7 +1771,7 @@ jobs:
 
   copy-clean:
     runs-on: [self-hosted, linux, x64]
-    needs: [setenv, w-analysis, w-fit, w-abcd-fit, w-plotting, w-bsm, lowpu-w, lowpu-z, lowpu-combined-unfolding, wlike, wlike-plotting, dilepton-mll, alphas-z-histmaker, alphas-z-reco, dilepton, dilepton-unfolding, dilepton-plotting, gen, alphas-z-unfolding, alphas-z-gen-fit, combined-fit]
+    needs: [setenv, w-analysis, w-fit, w-abcd-fit, w-plotting, w-bsm, lowpu-w, lowpu-z, lowpu-2026, lowpu-combined-unfolding, wlike, wlike-plotting, dilepton-mll, alphas-z-histmaker, alphas-z-reco, dilepton, dilepton-unfolding, dilepton-plotting, gen, alphas-z-unfolding, alphas-z-gen-fit, combined-fit]
     timeout-minutes: ${{ fromJSON(needs.setenv.outputs.JOB_TIMEOUT) }}
     if: always()
     steps:
