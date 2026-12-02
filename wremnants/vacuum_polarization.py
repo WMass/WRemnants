@@ -57,7 +57,9 @@ def load_vacuum_polarization(filename=DEFAULT_TABLE):
     table = io.BytesIO(data)
     header = table.readline().strip()
     if header == b"version https://git-lfs.github.com/spec/v1":
-        raise ValueError(f"{filename}: Git LFS pointer; fetch the CSV payload with git lfs pull")
+        raise ValueError(
+            f"{filename}: Git LFS pointer; fetch the CSV payload with git lfs pull"
+        )
     if header != b"Q_GeV,amplitude_ratio,pure_photon_weight":
         raise ValueError(
             f"{filename}: expected the SCETlib photon vacuum polarization CSV header"
@@ -77,7 +79,9 @@ def load_vacuum_polarization(filename=DEFAULT_TABLE):
             f"{filename}: pure_photon_weight does not equal amplitude_ratio squared"
         )
     if not mass[0] <= REFERENCE_MASS_GEV <= mass[-1]:
-        raise ValueError(f"{filename}: table must cover the SCETlib reference mass {REFERENCE_MASS_GEV} GeV")
+        raise ValueError(
+            f"{filename}: table must cover the SCETlib reference mass {REFERENCE_MASS_GEV} GeV"
+        )
     reference_weight = np.interp(REFERENCE_MASS_GEV, mass, weight)
     if not np.isclose(reference_weight, 1, rtol=0, atol=1e-6):
         raise ValueError(

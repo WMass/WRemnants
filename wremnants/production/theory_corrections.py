@@ -583,7 +583,10 @@ def build_weight_expr(df, exclude_weights=[]):
         logger.info("Adding additional central weight 'central_weight'")
         found_weights.append("central_weight")
 
-    if "dy_vacuum_polarization_weight" in valid_cols and "dy_vacuum_polarization_weight" not in exclude_weights:
+    if (
+        "dy_vacuum_polarization_weight" in valid_cols
+        and "dy_vacuum_polarization_weight" not in exclude_weights
+    ):
         found_weights.append("dy_vacuum_polarization_weight")
 
     weight_expr = "*".join(found_weights)

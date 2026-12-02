@@ -20,8 +20,11 @@ class TestVacuumPolarization(unittest.TestCase):
 
     def write_table(self, q, amplitude, rate):
         np.savetxt(
-            self.path, np.column_stack((q, amplitude, rate)),
-            header="Q_GeV,amplitude_ratio,pure_photon_weight", comments="", delimiter=",",
+            self.path,
+            np.column_stack((q, amplitude, rate)),
+            header="Q_GeV,amplitude_ratio,pure_photon_weight",
+            comments="",
+            delimiter=",",
         )
 
     def test_rate_and_domain(self):
@@ -45,7 +48,9 @@ class TestVacuumPolarization(unittest.TestCase):
             (self.q[::-1], np.sqrt(self.weight), self.weight, "increasing Q"),
         ):
             self.write_table(q, amplitude, rate)
-            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+            with self.subTest(message=message), self.assertRaisesRegex(
+                ValueError, message
+            ):
                 load_vacuum_polarization(self.path)
 
     @unittest.skipUnless(importlib.util.find_spec("ROOT"), "requires PyROOT")
