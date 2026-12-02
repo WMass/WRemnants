@@ -774,7 +774,7 @@ def build_graph(df, dataset):
     helicity_smoothing_helpers = {}
     if isWorZ:
         helicity_smoothing_helpers = theory_corrections.get_helicity_smoothing_helpers(
-            helicity_smoothing_helpers_procs, dataset.name, default={}
+            helicity_smoothing_helpers_procs, dataset.name
         )
 
     # disable auxiliary histograms when unfolding to reduce memory consumptions, or when doing the original theory agnostic without --poiAsNoi

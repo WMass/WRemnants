@@ -1208,11 +1208,11 @@ def helicity_smoothing_label(dataset_name):
 
 
 def get_helicity_smoothing_helpers(
-    helicity_smoothing_helpers_procs, dataset_name, default=None
+    helicity_smoothing_helpers_procs, dataset_name
 ):
-    """The helicity smoothing helpers of a dataset (see helicity_smoothing_label)"""
+    """Return the enabled helicity smoothing helpers for a dataset."""
     return helicity_smoothing_helpers_procs.get(
-        helicity_smoothing_label(dataset_name), default
+        helicity_smoothing_label(dataset_name), {}
     )
 
 

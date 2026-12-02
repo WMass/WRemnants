@@ -652,7 +652,7 @@ def build_graph(df, dataset):
 
     if isWorZ:
         helicity_smoothing_helpers = theory_corrections.get_helicity_smoothing_helpers(
-            helicity_smoothing_helpers_procs, dataset.name, default={}
+            helicity_smoothing_helpers_procs, dataset.name
         )
     else:
         helicity_smoothing_helpers = {}
