@@ -6,6 +6,9 @@ import narf
 from wremnants.production import muon_selections, systematics, theory_corrections
 from wremnants.production.datasets.dataset_tools import getDatasets
 from wremnants.utilities import binning, samples
+from wums import logging
+
+logger = logging.child_logger(__name__)
 
 LEPTON_PT_MIN = 25
 _MUON_ACCEPTANCE = "abs(Muon_eta) < 2.4 && abs(Muon_dxybs) < 0.05"
@@ -148,17 +151,29 @@ def _select_calibrated_leptons(df, dataset, muon, count):
     return df
 
 
+def _select_run3_w_muon(df, pt_max):
+    df = df.Define(
+        "vetoMuons", f"Muon_looseId && Muon_pt > 10 && {_MUON_ACCEPTANCE}"
+    ).Filter("Sum(vetoMuons) == 1")
+    df = muon_selections.veto_electrons(df)
+    df = df.Define(
+        "goodLeptons",
+        f"vetoMuons && Muon_mediumId && Muon_isGlobal && Muon_highPurity "
+        f"&& Muon_pt > {LEPTON_PT_MIN} && Muon_pt < {pt_max}",
+    ).Filter("Sum(goodLeptons) == 1")
+    df = _lepton_columns(df, "Muon", "Muon_pt")
+    return df.Define("passIso", "Muon_pfRelIso04_all[goodLeptons][0] < 0.15")
+
+
 def _select_run3_leptons(df, muon, count, w_pt_max):
     if count == 1:
-        df = df.Define(
-            "vetoMuons", f"Muon_looseId && Muon_pt > 10 && {_MUON_ACCEPTANCE}"
-        ).Filter("Sum(vetoMuons) == 1")
-        df = muon_selections.veto_electrons(df)
-        selection = (
-            f"vetoMuons && Muon_mediumId && Muon_isGlobal && Muon_highPurity "
-            f"&& Muon_pt > {LEPTON_PT_MIN} && Muon_pt < {w_pt_max}"
-        )
-    elif muon:
+        if not muon:
+            raise NotImplementedError(
+                "Run 3 low-pileup W electron selection is unavailable"
+            )
+        return _select_run3_w_muon(df, w_pt_max)
+
+    if muon:
         selection = (
             f"Muon_mediumId && Muon_pt > {LEPTON_PT_MIN} "
             f"&& Muon_pfRelIso04_all < 0.15 && {_MUON_ACCEPTANCE}"
@@ -166,18 +181,14 @@ def _select_run3_leptons(df, muon, count, w_pt_max):
     else:
         selection = (
             f"Electron_cutBased >= 3 && Electron_pt > {LEPTON_PT_MIN} "
-            f"&& Electron_pfRelIso04_all < 0.15 && abs(Electron_eta) < 2.4 "
+            "&& Electron_pfRelIso04_all < 0.15 && abs(Electron_eta) < 2.4 "
             f"&& {_ELECTRON_GAP_VETO} && abs(Electron_dxy) < 0.05"
         )
 
     particle = "Muon" if muon else "Electron"
-    df = df.Define("goodLeptons", selection).Filter(f"Sum(goodLeptons) == {count}")
+    df = df.Define("goodLeptons", selection).Filter("Sum(goodLeptons) == 2")
     df = _lepton_columns(df, particle, f"{particle}_pt")
-    if count == 1:
-        df = df.Define("passIso", "Muon_pfRelIso04_all[goodLeptons][0] < 0.15")
-    else:
-        df = df.Filter("(Lep_charge[0] + Lep_charge[1]) == 0")
-    return df
+    return df.Filter("(Lep_charge[0] + Lep_charge[1]) == 0")
 
 
 def select_leptons(df, dataset, args, config, count):
@@ -224,6 +235,17 @@ def nominal_weight(df, dataset, args, config, corr_helpers, helicity_helpers):
 def prepare_met(df, dataset, args, config, recoil):
     met = "MET" if not config.run3 else args.met
     if config.run3 and met == "RawPFMET":
+        fallback_fields = [
+            field
+            for field in ("pt", "phi")
+            if not df.HasColumn(f"RawPFMET_{field}") and df.HasColumn(f"RawMET_{field}")
+        ]
+        if fallback_fields:
+            logger.warning(
+                f"{dataset.name}: missing RawPFMET branches for "
+                f"{', '.join(fallback_fields)}. Using RawMET instead"
+            )
+
         # NanoAODv15 uses RawPFMET; the recoil calibration reads RawMET.
         source, target = ("RawPFMET", "RawMET") if recoil else ("RawMET", "RawPFMET")
         fields = ("pt", "phi", "sumEt") if recoil else ("pt", "phi")

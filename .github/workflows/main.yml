@@ -746,6 +746,66 @@ jobs:
           scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py 
           --rebin 2 --baseName transverseMass --hists mt -p ee -o $WEB_DIR -f $PLOT_DIR/lowPU $HIST_FILE_EE
 
+  lowpu-2026-smoke:
+    # Set this repository variable to a runner-accessible NanoAOD root with
+    # LowPU2026/Data/Muon and LowPU/2023_PUAVE5 signal samples.
+    if: ${{ vars.LOWPU_2026_DATA_PATH != '' }}
+    runs-on: [self-hosted, linux, x64]
+    needs: linting
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - channel: W
+            histmaker: mw_lowPU
+            simulation: Wplusmunu
+            output: w_lowpu26_mu_RawPFMET.hdf5
+            histogram: nominal
+            met_performance: "false"
+          - channel: Z
+            histmaker: mz_lowPU
+            simulation: Zmumu
+            output: mz_lowPU_mumu_2026_LowPU_RawPFMET.hdf5
+            histogram: MET
+            met_performance: "false"
+          - channel: Z MET
+            histmaker: mz_lowPU
+            simulation: Zmumu
+            output: mz_lowPU_mumu_2026_LowPU_RawPFMET_metPerformance.hdf5
+            histogram: MET
+            met_performance: "true"
+    name: Low-PU 2026 smoke test (${{ matrix.channel }})
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: 'recursive'
+          lfs: 'true'
+
+      - name: Run and validate the histmaker
+        env:
+          DATA_PATH: ${{ vars.LOWPU_2026_DATA_PATH }}
+          HISTMAKER: ${{ matrix.histmaker }}
+          SIMULATION: ${{ matrix.simulation }}
+          OUTPUT: ${{ matrix.output }}
+          HISTOGRAM: ${{ matrix.histogram }}
+          MET_PERFORMANCE: ${{ matrix.met_performance }}
+        run: |
+          outdir=$(mktemp -d)
+          trap 'rm -rf -- "$outdir"' EXIT
+
+          mode=()
+          histograms=("$HISTOGRAM")
+          if [[ "$MET_PERFORMANCE" == "true" ]]; then
+            mode=(--metPerformance)
+            histograms+=(recoil_para recoil_perp recoil_para_qt met_npv)
+          fi
+
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh "scripts/histmakers/$HISTMAKER.py" \
+            --era 2026_LowPU --dataPath "$DATA_PATH" --filterProcs Muon_2026_LowPU "$SIMULATION" \
+            --maxFiles 1 --noScaleToData --forceDefaultName -j 1 -o "$outdir" "${mode[@]}"
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/ci/check_lowpu_2026_output.py \
+            "$outdir/$OUTPUT" "$SIMULATION" "${histograms[@]}"
+
   lowpu-combined-unfolding:
     runs-on: [self-hosted, linux, x64]
     needs: [setenv, lowpu-w, lowpu-z]
