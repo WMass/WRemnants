@@ -54,9 +54,11 @@ class Datagroups(object):
         else:
             raise ValueError(f"{infile} has unsupported file type")
 
+        args = self.getMetaInfo()["args"]
+        self.era = args.get("era")
         if mode is None:
             analysis_script = os.path.basename(self.getScriptCommand().split()[0])
-            self.mode = common.analysis_label(analysis_script)
+            self.mode = common.analysis_label(analysis_script, self.era)
         else:
             if mode not in common.mode_map.values():
                 raise ValueError(
@@ -65,9 +67,7 @@ class Datagroups(object):
             self.mode = mode
         logger.info(f"Set mode to {self.mode}")
 
-        args = self.getMetaInfo()["args"]
         self.flavor = args.get("flavor", None)
-        self.era = args.get("era", None)
         self.lumi_uncertainty = Datagroups.lumi_uncertainties.get(self.era, None)
 
         self.groups = {}
