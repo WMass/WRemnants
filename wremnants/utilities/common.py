@@ -118,10 +118,7 @@ analysis_mode_map = {
 }
 
 
-def analysis_label(filename, era=None):
-    # The consolidated Z script produces the MET study histograms in Run 3.
-    if filename == "mz_lowPU.py" and era == "2026_LowPU":
-        return "met_lowpu"
+def analysis_label(filename):
     if filename not in analysis_mode_map:
         logger.warning(
             f"Unrecognized analysis script {filename}! Expected one of {analysis_mode_map.keys()}"
