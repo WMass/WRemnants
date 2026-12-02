@@ -2,6 +2,7 @@ import argparse
 import os
 
 from wremnants.utilities import binning, common, samples
+from wremnants.vacuum_polarization import DEFAULT_TABLE
 from wums import logging
 
 # choices for legend padding
@@ -202,6 +203,15 @@ def common_parser(analysis_label=""):
             "horacelophotosmecoffew_FSR",
         ],
         help="Add EW theory corrections without modifying the default theoryCorr list. Will be appended to args.theoryCorr",
+    )
+    parser.add_argument(
+        "--dyVacuumPolarization",
+        nargs="?",
+        const=str(DEFAULT_TABLE),
+        metavar="CSV",
+        help="Multiply low-mass MiNNLO dimuon DY (2–10 and 10–50 GeV) by "
+        "SCETlib's continuum pure-photon rate weight at the LHE dimuon mass. "
+        "Uses the bundled table unless a CSV path is given.",
     )
     parser.add_argument(
         "--skipByHelicityCorrection",
