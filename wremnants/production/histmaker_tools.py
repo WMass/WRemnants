@@ -191,8 +191,6 @@ def write_analysis_output(results, outfile, args, name_append=[]):
     to_append = name_append[:]
     if args.theoryCorr and not args.theoryCorrAltOnly:
         to_append.append(args.theoryCorr[0] + "_Corr")
-    if getattr(args, "dyVacuumPolarization", None):
-        to_append.append("dyPhotonVP")
     if args.maxFiles is not None:
         to_append.append(f"maxFiles_{args.maxFiles}".replace("-", "m"))
     if len(args.pdfs) >= 1 and args.pdfs[0] != "ct18z":
