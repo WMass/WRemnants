@@ -747,14 +747,12 @@ jobs:
           --rebin 2 --baseName transverseMass --hists mt -p ee -o $WEB_DIR -f $PLOT_DIR/lowPU $HIST_FILE_EE
 
   lowpu-2026:
-    # Set this repository variable to a runner-accessible NanoAOD root with
-    # LowPU2026/Data/Muon and LowPU/2023_PUAVE5 signal samples.
-    if: ${{ vars.LOWPU_2026_DATA_PATH != '' }}
+    # The repository variable can override the WMass group EOS root.
     runs-on: [self-hosted, linux, x64]
     needs: setenv
     timeout-minutes: ${{ fromJSON(needs.setenv.outputs.JOB_TIMEOUT) }}
     env:
-      DATA_PATH: ${{ vars.LOWPU_2026_DATA_PATH }}
+      DATA_PATH: ${{ vars.LOWPU_2026_DATA_PATH || 'root://eoscms.cern.ch//store/cmst3/group/wmass' }}
       WREMNANTS_OUTDIR: ${{ needs.setenv.outputs.WREMNANTS_OUTDIR }}
       WEB_DIR: ${{ needs.setenv.outputs.WEB_DIR }}
       PLOT_DIR: ${{ needs.setenv.outputs.PLOT_DIR }}/lowPU/2026
@@ -767,6 +765,12 @@ jobs:
         with:
           submodules: 'recursive'
           lfs: 'true'
+
+      - name: Authenticate to EOS
+        if: startsWith(env.DATA_PATH, 'root://') || startsWith(env.DATA_PATH, '/eos/')
+        run: |
+          mkdir -p /run/user/$UID/krb5ccdir
+          KRB5CCNAME=DIR:/run/user/$UID/krb5ccdir kinit -kt ~/private/.keytab cmsmwbot@CERN.CH
 
       - name: lowpu 2026 w mu analysis
         run: >-

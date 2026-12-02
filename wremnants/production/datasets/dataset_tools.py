@@ -319,16 +319,23 @@ def getDatasets(
         nfiles = maxFiles
         if type(maxFiles) == dict:
             nfiles = maxFiles[sample] if sample in maxFiles else -1
-        paths = makeFilelist(
-            info["filepaths"],
-            nfiles,
-            base_path=base_path_sample,
-            nano_prod_tags=prod_tags,
-            is_data=is_data,
-            oneMCfileEveryN=oneMCfileEveryN,
-            era=era,
-            nano_version=nanoVersion,
-        )
+        # Alternative layouts can mirror the same dataset. Use a single layout.
+        layouts = [info["filepaths"]]
+        if fallback_filepaths := info.get("fallback_filepaths"):
+            layouts.append(fallback_filepaths)
+        for filepaths in layouts:
+            paths = makeFilelist(
+                filepaths,
+                nfiles,
+                base_path=base_path_sample,
+                nano_prod_tags=prod_tags,
+                is_data=is_data,
+                oneMCfileEveryN=oneMCfileEveryN,
+                era=era,
+                nano_version=nanoVersion,
+            )
+            if paths or nfiles == 0:
+                break
 
         if checkFileForZombie:
             paths = [p for p in paths if not is_zombie(p)]
@@ -337,7 +344,7 @@ def getDatasets(
 
         if not paths:
             logger.warning(
-                f"Failed to find any files for dataset {sample}. Looking at {info['filepaths']}. Skipping!"
+                f"Failed to find any files for dataset {sample}. Looking at {filepaths}. Skipping!"
             )
             continue
 

@@ -7,6 +7,17 @@ lumijson = (
 lumicsv_mu = f"{common.data_dir}/bylsoutput_2026_LowPU.csv"
 lumicsv_el = f"{common.data_dir}/TODO_bylsoutput_HLT_EG_2026.csv"
 
+
+def _pu5_signal_paths(process):
+    sample = f"{process}_H2ErratumFix_TuneCP5_13p6TeV-powhegMiNNLO-pythia8-photos"
+    return {
+        "filepaths": [f"{{BASE_PATH}}/LowPU/2023_PUAVE5/{sample}/NanoAODv12_PU5"],
+        "fallback_filepaths": [
+            f"{{BASE_PATH}}/LowPU2023_studies/{sample}/NanoAODv12_PU5"
+        ],
+    }
+
+
 dataDict = {
     # TODO: update filepaths once dataset locations are known
     "Muon_2026_LowPU": {
@@ -26,9 +37,7 @@ dataDict = {
         "lumijson": lumijson,
     },
     "Zmumu": {
-        "filepaths": [
-            "{BASE_PATH}/LowPU/2023_PUAVE5/DYJetsToMuMu_H2ErratumFix_TuneCP5_13p6TeV-powhegMiNNLO-pythia8-photos/NanoAODv12_PU5",
-        ],
+        **_pu5_signal_paths("DYJetsToMuMu"),
         "xsec": 2103.8,
         "group": "Zmumu",
     },
@@ -40,16 +49,12 @@ dataDict = {
         "group": "Zee",
     },
     "Wplusmunu": {
-        "filepaths": [
-            "{BASE_PATH}/LowPU/2023_PUAVE5/WplusJetsToMuNu_H2ErratumFix_TuneCP5_13p6TeV-powhegMiNNLO-pythia8-photos/NanoAODv12_PU5",
-        ],
+        **_pu5_signal_paths("WplusJetsToMuNu"),
         "xsec": 12293.0,
         "group": "Wmunu",
     },
     "Wminusmunu": {
-        "filepaths": [
-            "{BASE_PATH}/LowPU/2023_PUAVE5/WminusJetsToMuNu_H2ErratumFix_TuneCP5_13p6TeV-powhegMiNNLO-pythia8-photos/NanoAODv12_PU5",
-        ],
+        **_pu5_signal_paths("WminusJetsToMuNu"),
         "xsec": common.xsec_WminusJetsToLNu,
         "group": "Wmunu",
     },
