@@ -47,7 +47,8 @@ def add_merged_group(dg, name, split=False):
         return
     if split:
         for c, members in components.items():
-            dg.addGroup(c, members=members)
+            if members:
+                dg.addGroup(c, members=members)
         return
     dg.addGroup(
         name,
