@@ -1207,9 +1207,7 @@ def helicity_smoothing_label(dataset_name):
     return theory_utils.datasets_own_helicity_xsecs.get(dataset_name, dataset_name[0])
 
 
-def get_helicity_smoothing_helpers(
-    helicity_smoothing_helpers_procs, dataset_name
-):
+def get_helicity_smoothing_helpers(helicity_smoothing_helpers_procs, dataset_name):
     """Return the enabled helicity smoothing helpers for a dataset."""
     return helicity_smoothing_helpers_procs.get(
         helicity_smoothing_label(dataset_name), {}
