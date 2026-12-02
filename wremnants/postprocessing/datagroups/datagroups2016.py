@@ -53,6 +53,9 @@ def add_merged_group(dg, name, split=False):
                 if o != c and m in components[o]
             ):
                 del members[m]
+    components = {c: members for c, members in components.items() if members}
+    if not components:
+        return
     if split:
         for c, members in components.items():
             dg.addGroup(c, members=members)
@@ -60,7 +63,7 @@ def add_merged_group(dg, name, split=False):
     dg.addGroup(
         name,
         members={k: v for members in components.values() for k, v in members.items()},
-        components={c: list(members) for c, members in components.items() if members},
+        components={c: list(members) for c, members in components.items()},
     )
 
 

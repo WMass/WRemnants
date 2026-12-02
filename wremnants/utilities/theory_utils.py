@@ -324,7 +324,6 @@ pdfMap_private2026 = {
 private2026_pdf_datasets = [
     "Zmumu2to10_2016PostVFP",
     "Zmumu2to10DefaultScales_2016PostVFP",
-    "Ztautau10to50_2016PostVFP",
 ]
 
 # datasets below the mass range of the QCD theory corrections (m > 10 GeV for the Z): the QCD

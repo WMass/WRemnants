@@ -55,7 +55,7 @@ dataDict = {
         "group": "Zmumu",
     },
     # private production (2026) with the custom NanoAOD; the generator cut Born pT(ll) > 10 GeV
-    # makes it overlap-free with Zmumu10to50 only above pT(ll) of about 10 GeV.
+    # limits the low-pT coverage of the 2-10 GeV mass slice.
     # The PDF weights are in other LHE weight groups (theory_utils.pdfMap_private2026).
     # Generated with largeptscales 1 (scales ~ pT(ll) at large pT(ll)) as nominal, see
     # theory_utils.datasets_largeptscales_nominal. NanoAOD merged to 250 jobs per file.
@@ -81,15 +81,6 @@ dataDict = {
         ],
         # At least one tau->e or mu decay, so everything that's not all other decays
         "xsec": common.xsec_DYJetsToLL * common.Z_TAU_TO_LEP_RATIO,
-        "group": "Ztautau",
-    },
-    # private production (2026) with the custom NanoAOD, at least one tau->e or mu decay.
-    # The PDF weights are in other LHE weight groups (theory_utils.pdfMap_private2026)
-    "Ztautau10to50_2016PostVFP": {
-        "filepaths": [
-            "/ceph/submit/data/user/d/david_w/MC_Production/261011_DYTT_M10to50/results/nano_merged",
-        ],
-        "xsec": common.xsec_DYJetsToTauTauMass10to50 * common.Z_TAU_TO_LEP_RATIO,
         "group": "Ztautau",
     },
     "Wplusmunu_2016PostVFP": {

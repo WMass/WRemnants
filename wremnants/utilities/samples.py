@@ -168,7 +168,6 @@ wprocs_recoil = [
     "Zmumu10to50_2016PostVFP",
     "Zmumu2to10_2016PostVFP",
     "Zmumu2to10DefaultScales_2016PostVFP",
-    "Ztautau10to50_2016PostVFP",
 ]
 
 zprocs_recoil_lowpu = ["Zmumu", "Zee"]
