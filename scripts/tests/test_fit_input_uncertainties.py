@@ -50,7 +50,9 @@ class FitInputUncertainties(unittest.TestCase):
 
         # The deliberately empty sideband triggers the transfer fallback.
         with np.errstate(divide="ignore"):
-            nominal, alternate = fake.calculate_fullABCD_smoothed(h, syst_variations=True)
+            nominal, alternate = fake.calculate_fullABCD_smoothed(
+                h, syst_variations=True
+            )
         # With an order-zero fit the alternative density is constant across pt.
         densities = alternate[0, :, 0, 1] / widths[:, None, None]
         np.testing.assert_allclose(densities[1:], np.repeat(densities[:1], 2, axis=0))
@@ -74,7 +76,11 @@ class FitInputUncertainties(unittest.TestCase):
 
     def test_tnp_scale(self):
         groups = Mock(
-            procGroups={"signal_samples": [], "signal_samples_inctau": [], "single_v_samples": []}
+            procGroups={
+                "signal_samples": [],
+                "signal_samples_inctau": [],
+                "single_v_samples": [],
+            }
         )
         groups.args_from_metadata.return_value = ["test"]
         theory = TheoryHelper("W", groups, args=None)
