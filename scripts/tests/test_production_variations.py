@@ -32,7 +32,7 @@ class ProductionVariationsTest(unittest.TestCase):
             """wrem::MassWeightHelper<1> helper(10., 2., {9.9}, {2.4, 2.});
             return helper({1.f}, {1.25f, 1.f})(0);""",
         )
-        power = -3 * math.log(9.9 / 10.) / math.log(2.4 / 2.)
+        power = -3 * math.log(9.9 / 10.0) / math.log(2.4 / 2.0)
         self.assertAlmostEqual(df.Sum("weight").GetValue(), 1.25**power)
 
     def test_relative_smear(self):
@@ -74,7 +74,7 @@ class ProductionVariationsTest(unittest.TestCase):
         events = df.AsNumpy(["postfsrLep_pt", "postfsrLep_charge"])
         self.assertCountEqual(
             zip(events["postfsrLep_pt"], events["postfsrLep_charge"]),
-            [(40., -1), (45., 1)],
+            [(40.0, -1), (45.0, 1)],
         )
 
 
