@@ -263,7 +263,7 @@ class TheoryHelper(object):
             return
 
         if self.resumUnc.startswith("tnp"):
-            self.add_resum_tnp_unc(scale)
+            self.add_resum_tnp_unc(scale=scale)
 
             fo_scale = self.resumUnc == "tnp"
             self.add_transition_fo_scale_uncertainties(
@@ -645,7 +645,7 @@ class TheoryHelper(object):
             name="theoryCorrStat",
         )
 
-    def add_resum_tnp_unc(self, magnitude, scale=1):
+    def add_resum_tnp_unc(self, scale=1):
         syst_ax = self.corr_hist.axes[self.syst_ax]
 
         tnp_has_mirror = (
