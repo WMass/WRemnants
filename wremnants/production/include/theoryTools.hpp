@@ -61,7 +61,10 @@ prefsrLeptons(const ROOT::VecOps::RVec<int> &status,
     const bool is_status746 = istatus == 746;
     const bool is_status22 = istatus == 22;
     const bool is_status23 = istatus == 23;
-    const int &motherPdgId = pdgId[imotherIdx];
+    const int motherPdgId =
+        imotherIdx >= 0 && std::size_t(imotherIdx) < pdgId.size()
+            ? pdgId[imotherIdx]
+            : 0;
     const bool is_motherV = motherPdgId == 23 || std::abs(motherPdgId) == 24;
 
     const bool is_photos = is_lepton && is_status746 && is_motherV;

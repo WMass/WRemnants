@@ -27,7 +27,7 @@ def makehelicityWeightHelper_polvar(
     filenamePlus = f"{filePath}/fout_syst_wp_{fileTag}.root"
     filenameMinus = f"{filePath}/fout_syst_wm_{fileTag}.root"
     filenameZ = f"{filePath}/fout_syst_z_{fileTag}.root"
-    filenames = {-1: filenamePlus, 1: filenameMinus, 0: filenameZ}
+    filenames = {-1: filenameMinus, 1: filenamePlus, 0: filenameZ}
 
     chargeTag = f"genChargeV{charges[genVcharge]}"
 
