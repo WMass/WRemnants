@@ -1167,13 +1167,7 @@ class TheoryHelper(object):
 
         logger.info(f"Using PDF hist {pdf_hist}, apply scaling of {scale}")
         if self.pdf_from_corr:
-            if pdf_hist_ext is not None:
-                logger.warning(
-                    f"No PDF uncertainties from weights for {self.own_processes_members()}"
-                    f" with {pdfName}"
-                )
-            else:
-                self.substitute_weight_hists(pdf_hist, pdfName, "pdfVar")
+            self.substitute_weight_hists(pdf_hist, pdfName, "pdfVar")
 
         pdf_ax = self.syst_ax if self.pdf_from_corr else "pdfVar"
         symHessian = pdfInfo["combine"] == "symHessian"

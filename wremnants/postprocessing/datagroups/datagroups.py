@@ -1227,7 +1227,9 @@ class Datagroups(object):
         h = self.readHist(baseName, proc, alt_syst)
         ax = h.axes[axis]
         if len(ax) != len(labels):
-            raise ValueError(
+            # not a ValueError: that means "histogram missing" to the caller, which would
+            # silently fall back to the nominal
+            raise RuntimeError(
                 f"Cannot substitute {alt_syst} for {syst} for {proc.name}: "
                 f"{len(ax)} entries on axis {axis}, {len(labels)} expected"
             )
