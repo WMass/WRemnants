@@ -825,8 +825,13 @@ public:
       double widthPower = 0.;
       for (std::size_t j = 0; j < widthVals.size(); ++j) {
         const double logGammaRatio = std::log(widthVals[j] / gamma0);
+        // The nominal width has no shift to scale to the target.
+        if (logGammaRatio == 0.) {
+          continue;
+        }
         const double distance = std::fabs(logGammaRatio - logGammaTargetRatio);
         if (distance < mindistance) {
+          mindistance = distance;
           widthIdx = j;
           widthPower = logGammaTargetRatio / logGammaRatio;
         }
@@ -1115,7 +1120,8 @@ double get_scaled_smeared_variable(const unsigned int run,
   // use scale=1.1 and smear=0.2 for 10% larger mean value and 20% resolution
   // smearing
   double scaled_var = var * scale;
-  if (smear <= 0) {
+  const double width = std::abs(scaled_var) * smear;
+  if (width <= 0.) {
     // 0 is valid and equivalent to a dirac delta, negative should never happen
     return scaled_var;
   }
@@ -1123,8 +1129,7 @@ double get_scaled_smeared_variable(const unsigned int run,
   std::seed_seq seq{std::size_t(run), std::size_t(lumi), std::size_t(event),
                     std::size_t(seed_modifier)};
   std::mt19937 rng(seq);
-  std::normal_distribution<double> dis(scaled_var,
-                                       std::abs(scaled_var * smear));
+  std::normal_distribution<double> dis(scaled_var, width);
   if (is_phi_angle) {
     // deal with angle in -pi, pi
     double phi = dis(rng);
