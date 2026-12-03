@@ -346,6 +346,9 @@ datasets_largeptscales_nominal = [
 # data_dir/angularCoefficients) with its helicity cross sections from w_z_gen_dists.py
 datasets_own_helicity_xsecs = {
     "Zmumu2to10_2016PostVFP": "Zmumu2to10",
+    # default-scale validation sample: no helicity cross sections of its own, so no
+    # qcdScaleByHelicity rather than the Z ones (it is below their mass range too)
+    "Zmumu2to10DefaultScales_2016PostVFP": "Zmumu2to10DefaultScales",
 }
 own_helicity_xsecs_files = {
     "Zmumu2to10": "w_z_helicity_xsecs_Zmumu2to10_largeptscales.hdf5",
