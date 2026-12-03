@@ -12,6 +12,7 @@
 #include <fstream>
 #include <math.h>
 #include <memory>
+#include <random>
 #include <stdlib.h>
 #include <typeinfo>
 
@@ -381,15 +382,27 @@ private:
   double maxWeight_;
 };
 
-float smearGenPt(RVec<float> cov, int charge, float pt, float theta) {
-  float sigma2_qop = cov[0];
-  double sigma2_pt = pow((pt * pt / (charge * sin(theta))), 2) * sigma2_qop;
-  return gRandom->Gaus(pt, sqrt(sigma2_pt));
-}
-
-double smearGenQop(RVec<float> cov, double qop) {
-  double sigma2_qop = cov[0];
-  return gRandom->Gaus(qop, sqrt(sigma2_qop));
+RVec<double> smearGenQop(unsigned int run, unsigned int lumi,
+                         unsigned long long event, const RVec<bool> &selection,
+                         const RVec<RVec<float>> &cov,
+                         const RVec<double> &qop) {
+  // Draw once per original reco muon so overlapping selections agree.
+  std::seed_seq seed{
+      run, lumi, static_cast<unsigned int>(event),
+      static_cast<unsigned int>(event >> 32),
+      static_cast<unsigned int>(std::hash<std::string>{}("smearGenQop"))};
+  std::mt19937 rng(seed);
+  std::normal_distribution<double> gaussian;
+  RVec<double> smeared;
+  smeared.reserve(qop.size());
+  for (bool selected : selection) {
+    const double z = gaussian(rng);
+    if (selected) {
+      const size_t i = smeared.size();
+      smeared.emplace_back(qop.at(i) + z * std::sqrt(cov.at(i).at(0)));
+    }
+  }
+  return smeared;
 }
 
 int getGoodGenMuons0IdxInReco(RVec<bool> goodMuons,
@@ -424,11 +437,11 @@ RVec<bool> filterRecoMuonsByGenTruth(RVec<bool> muonSelection,
                                      bool requirePrompt = true) {
   ROOT::VecOps::RVec<bool> res(muonSelection.size());
   for (int i = 0; i < muonSelection.size(); i++) {
-    res[i] =
-        (muonSelection[i] &&
-         (!(requirePrompt) || GenPart_statusFlags[Muon_genPartIdx[i]] & 0x01) &&
-         (abs(GenPart_pdgId[Muon_genPartIdx[i]]) == MUON_PDGID) &&
-         (GenPart_status[Muon_genPartIdx[i]] == 1));
+    const int idx = Muon_genPartIdx[i];
+    res[i] = muonSelection[i] && idx >= 0 &&
+             size_t(idx) < GenPart_pdgId.size() &&
+             (!requirePrompt || (GenPart_statusFlags[idx] & 0x01)) &&
+             abs(GenPart_pdgId[idx]) == MUON_PDGID && GenPart_status[idx] == 1;
   }
   return res;
 }
@@ -438,9 +451,8 @@ RVec<bool> filterRecoMuonsByCovMat(RVec<bool> muonSelection, RVec<float> covMat,
   ROOT::VecOps::RVec<bool> res(muonSelection.size());
   int covMat_start_idx = 0;
   for (int i = 0; i < muonSelection.size(); i++) {
-    res[i] = (muonSelection[i] &&
-              // covMatCounts[i] &&
-              covMat[covMat_start_idx] > 0);
+    res[i] = muonSelection[i] && covMatCounts[i] > 0 &&
+             covMat.at(covMat_start_idx) > 0;
     covMat_start_idx += covMatCounts[i];
   }
   return res;
