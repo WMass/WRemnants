@@ -204,6 +204,16 @@ def load_corr_helpers(
             else:
                 label = proc[0]
 
+            if (
+                proc in theory_utils.datasets_without_qcd_corr
+                and generator not in theory_utils.valid_ew_theory_corrections()
+            ):
+                logger.warning(
+                    f"Correction {generator} does not cover the mass range of process {proc}, "
+                    "no correction will be applied for this process!"
+                )
+                continue
+
             candidate_fnames = [
                 f"{base_dir}/{generator}_Corr{label}.pkl.lz4",
                 f"{base_dir}/{generator}Corr{label}.pkl.lz4",
@@ -357,10 +367,11 @@ def define_pdf_columns(df, dataset_name, pdfs, noAltUnc):
         return df
 
     for i, pdf in enumerate(pdfs):
+        # a set missing in this sample skips only that set
         try:
             pdfInfo = theory_utils.pdf_info_map(dataset_name, pdf)
         except ValueError:
-            return df
+            continue
 
         logger.info(f"Defining PDF weights for PDF set {pdf}")
 
@@ -372,7 +383,10 @@ def define_pdf_columns(df, dataset_name, pdfs, noAltUnc):
         start = 0 if "first_entry" not in pdfInfo else pdfInfo["first_entry"]
 
         if pdfBranch not in df.GetColumnNames():
-            return df
+            logger.warning(
+                f"PDF branch {pdfBranch} of {pdf} not found for sample {dataset_name}"
+            )
+            continue
 
         if "renorm" in pdfInfo and pdfInfo["renorm"]:
             df = df.Define(
@@ -514,7 +528,10 @@ def define_theory_weights_and_corrs(
     )
 
     if args.highptscales:
-        df = df.Define("extra_weight", "MEParamWeightAltSet3[0]")
+        if dataset_name in theory_utils.datasets_largeptscales_nominal:
+            logger.info(f"{dataset_name} has largeptscales as nominal, not reweighted")
+        else:
+            df = df.Define("extra_weight", "MEParamWeightAltSet3[0]")
     df = define_nominal_weight(df)
     df = define_pdf_columns(df, dataset_name, args.pdfs, args.altPdfOnlyCentral)
     df = define_breit_wigner_weights(df, dataset_name)
@@ -1162,7 +1179,39 @@ def make_helicity_smoothing_helpers(
                 )
             )
 
+    # datasets with their own helicity cross sections: only the QCD scale uncertainty
+    for key, fname in theory_utils.own_helicity_xsecs_files.items():
+        if "qcdScale" not in corrs:
+            break
+        filename = f"{common.data_dir}/angularCoefficients/{fname}"
+        if not os.path.isfile(filename):
+            logger.warning(
+                f"No helicity cross sections {filename} for {key}, its QCD scale "
+                "uncertainties by helicity are not made"
+            )
+            continue
+        helicity_smoothing_helpers_procs[key] = {
+            "qcdScale": make_qcd_uncertainty_helper_by_helicity(
+                is_z=True,
+                filename=filename,
+                rebin_ptVgen=False,
+                return_tensor=True,
+            )
+        }
+
     return helicity_smoothing_helpers_procs
+
+
+def helicity_smoothing_label(dataset_name):
+    """Key of make_helicity_smoothing_helpers for a dataset: its own entry, or W / Z"""
+    return theory_utils.datasets_own_helicity_xsecs.get(dataset_name, dataset_name[0])
+
+
+def get_helicity_smoothing_helpers(helicity_smoothing_helpers_procs, dataset_name):
+    """Return the enabled helicity smoothing helpers for a dataset."""
+    return helicity_smoothing_helpers_procs.get(
+        helicity_smoothing_label(dataset_name), {}
+    )
 
 
 def make_qcd_uncertainty_helper_by_helicity(

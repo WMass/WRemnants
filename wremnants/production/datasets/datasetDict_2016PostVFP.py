@@ -54,6 +54,27 @@ dataDict = {
         "xsec": common.xsec_DYJetsToLLMass10to50,
         "group": "Zmumu",
     },
+    # private production (2026) with the custom NanoAOD; the generator cut Born pT(ll) > 10 GeV
+    # limits the low-pT coverage of the 2-10 GeV mass slice.
+    # The PDF weights are in other LHE weight groups (theory_utils.pdfMap_private2026).
+    # Generated with largeptscales 1 (scales ~ pT(ll) at large pT(ll)) as nominal, see
+    # theory_utils.datasets_largeptscales_nominal. NanoAOD merged to 250 jobs per file.
+    "Zmumu2to10_2016PostVFP": {
+        "filepaths": [
+            "{BASE_PATH}/DYJetsToMuMu_M-2to10_BornPt-10_largePtScales_H2ErratumFix_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/Nano{NANO_VERSION}MCPostVFP_{NANO_PROD_TAG}",
+        ],
+        "xsec": common.xsec_DYJetsToMuMuMass2to10BornPt10,
+        "group": "Zmumu",
+    },
+    # the first 20M events of the same production, with the default MiNNLO scales: validation
+    "Zmumu2to10DefaultScales_2016PostVFP": {
+        "filepaths": [
+            "/ceph/submit/data/user/d/david_w/MC_Production/261011_DYMM_M2to10/results/nano_merged",
+        ],
+        "xsec": common.xsec_DYJetsToMuMuMass2to10BornPt10DefaultScales,
+        "group": "Zmumu",
+        "auxiliary": True,
+    },
     "Ztautau_2016PostVFP": {
         "filepaths": [
             "{BASE_PATH}/DYJetsToTauTau_M-50_AtLeastOneEorMuDecay_H2ErratumFix_PDF_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/Nano{NANO_VERSION}MCPostVFP_{NANO_PROD_TAG}",

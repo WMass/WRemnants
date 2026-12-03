@@ -1737,6 +1737,10 @@ def setup(
         startsWith=ZMatch,
         excludeMatch=dibosonMatch,
     )
+    # low-mass DY (2 < m < 10 GeV): no QCD theory corrections and its own MiNNLO scale
+    # uncertainties by helicity, uncorrelated with the Z ones (rabbit_theory_helper)
+    if any(p.startswith("ZmumuLowMass") for p in datagroups.processNames()):
+        datagroups.addProcessGroup("z_lowmass_samples", startsWith=["ZmumuLowMass"])
     if wmass:
         datagroups.addProcessGroup(
             "w_samples",

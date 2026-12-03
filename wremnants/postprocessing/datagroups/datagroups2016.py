@@ -9,9 +9,16 @@ logger = logging.child_logger(__name__)
 
 # Groups of several processes, by the prefixes of their member names. They pool the
 # MC statistics of their components into one template per bin; each systematic keeps
-# acting on the components it is defined for (Datagroups.resolveProcesses).
+# acting on the components it is defined for (Datagroups.resolveProcesses). A member
+# whose name matches the prefixes of several components goes to the one with the
+# longest matching prefix.
 merged_groups = {
-    "Z": {"Zmumu": ["Zmumu"], "Ztautau": ["Ztautau"]},
+    "Z": {
+        "Zmumu": ["Zmumu"],
+        "Ztautau": ["Ztautau"],
+        # 2 < m < 10 GeV, no QCD theory corrections, its own MiNNLO scale uncertainties
+        "ZmumuLowMass": ["Zmumu2to10"],
+    },
     "W": {
         "Wmunu": ["Wplusmunu", "Wminusmunu", "Wmunu"],
         "Wtaunu": ["Wplustaunu", "Wminustaunu"],
@@ -31,6 +38,24 @@ def add_merged_group(dg, name, split=False):
         c: dg.get_members_from_results(startswith=prefixes)
         for c, prefixes in merged_groups[name].items()
     }
+
+    def longest_prefix(c, member):
+        return max(
+            (len(x) for x in merged_groups[name][c] if member.startswith(x)), default=-1
+        )
+
+    # each member only in the component with its longest matching prefix
+    for c, members in components.items():
+        for m in list(members):
+            if any(
+                longest_prefix(o, m) > longest_prefix(c, m)
+                for o in components
+                if o != c and m in components[o]
+            ):
+                del members[m]
+    components = {c: members for c, members in components.items() if members}
+    if not components:
+        return
     if split:
         for c, members in components.items():
             dg.addGroup(c, members=members)
@@ -38,7 +63,7 @@ def add_merged_group(dg, name, split=False):
     dg.addGroup(
         name,
         members={k: v for members in components.values() for k, v in members.items()},
-        components={c: list(members) for c, members in components.items() if members},
+        components={c: list(members) for c, members in components.items()},
     )
 
 
