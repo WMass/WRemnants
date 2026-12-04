@@ -7,6 +7,14 @@ from wremnants.utilities import parsing
 
 DEFAULT_ERA = "2017H"
 RUN3_ERA = "2026_LowPU"
+RUN3_MET_BRANCHES = {
+    "RawPFMET": "RawPFMET",
+    "DeepMETReso": "DeepMETResolutionTune",
+    "DeepMETResp": "DeepMETResponseTune",
+    "PuppiMET": "PuppiMET",
+    "DeepMETPVRobust": "DeepMETPVRobust",
+    "DeepMETPVRobustNoPUPPI": "DeepMETPVRobustNoPUPPI",
+}
 
 
 @dataclass(frozen=True)
@@ -62,7 +70,9 @@ def parse_args(analysis_label, boson):
                 help="Disable prompt lepton matching for non-QCD simulation",
             )
     else:
-        parser.add_argument("--flavor", choices=["mumu", "ee"], default="mumu")
+        parser.add_argument(
+            "--flavor", choices=["mumu"] if run3 else ["mumu", "ee"], default="mumu"
+        )
         parser.add_argument(
             "--metPerformance",
             action="store_true",
@@ -75,6 +85,11 @@ def parse_args(analysis_label, boson):
     args = parser.parse_args()
     if run3 and args.unfolding:
         parser.error(f"--unfolding is unsupported for {RUN3_ERA}")
+    if run3 and not args.noRecoil and args.met != "RawPFMET":
+        parser.error(
+            "The low-pileup recoil calibration requires --met RawPFMET. "
+            "Use --noRecoil to select a different MET."
+        )
     config = (
         LowPUConfig("v15", "Muon", "EGamma", run3=True, w_pt_max=56)
         if run3

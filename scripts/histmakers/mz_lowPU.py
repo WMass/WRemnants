@@ -150,7 +150,7 @@ def define_wlike_leptons(df):
 
 
 def apply_recoil(df, results, dataset):
-    df = lowpu_histmaker.prepare_met(df, dataset, args, config, recoil)
+    df, met_columns = lowpu_histmaker.prepare_met(df, dataset, args, config, recoil)
     if recoil is None:
         return df
     leptons = [
@@ -169,6 +169,7 @@ def apply_recoil(df, results, dataset):
         samples.zprocs_recoil_lowpu,
         uncorrected_leptons,
         leptons,
+        met_columns=met_columns,
     )
 
 
@@ -239,7 +240,7 @@ def build_graph(df, dataset):
         if not config.run3 and dataset.name in samples.vprocs
         else {}
     )
-    df, weightsum = lowpu_histmaker.event_weights(df, dataset)
+    df, weightsum = lowpu_histmaker.event_weights(df, dataset, config)
     df, axes, cols = add_generator_histograms(df, results, dataset, helicity_helpers)
 
     df = lowpu_histmaker.select_leptons(df, dataset, args, config, count=2)

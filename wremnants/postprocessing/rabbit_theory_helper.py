@@ -523,7 +523,7 @@ class TheoryHelper(object):
         has_hist = any(
             hist_name in self.datagroups.results[member.name]["output"]
             for proc in processes_expanded
-            for member in self.datagroups.groups[proc].members
+            for member in self.datagroups.processMembers(proc)
             if member.name in self.datagroups.results
             and "output" in self.datagroups.results[member.name]
         )

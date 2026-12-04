@@ -197,7 +197,7 @@ def makeFilelist(
     return toreturn
 
 
-def getDataPath(nanoVersion="v9"):
+def getDataPath(nanoVersion="v9", era=None):
     import socket
 
     # Explicit override wins (containers, custom mounts, CI runners).
@@ -215,7 +215,7 @@ def getDataPath(nanoVersion="v9"):
     if any(n.endswith(".cern.ch") for n in names):
         base_path = "/scratch/shared/NanoAOD"
     elif any(n.endswith(".mit.edu") for n in names):
-        if nanoVersion == "v15":
+        if nanoVersion == "v15" and era != "2026_LowPU":
             # output area of the NanoV15 productions (CRAB site T3_US_MIT)
             base_path = "/ceph/submit/data/group/cms/store/group/zmass/NanoAOD"
         else:
@@ -278,7 +278,7 @@ def getDatasets(
         mc_tags = version_tags["mc"]
 
     if not base_path:
-        base_path = getDataPath(nanoVersion)
+        base_path = getDataPath(nanoVersion, era=era)
     logger.info(f"Loading NanoAOD {nanoVersion} samples from {base_path}.")
 
     module = importlib.import_module(f"wremnants.production.datasets.datasetDict_{era}")

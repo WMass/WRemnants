@@ -5,7 +5,7 @@ import hist
 import narf
 from wremnants.production import muon_selections, systematics, theory_corrections
 from wremnants.production.datasets.dataset_tools import getDatasets
-from wremnants.utilities import binning, samples
+from wremnants.utilities import binning, lowpu_config, samples
 from wums import logging
 
 logger = logging.child_logger(__name__)
@@ -53,9 +53,12 @@ def setup_reconstruction(args, config, boson):
     return None
 
 
-def event_weights(df, dataset):
+def event_weights(df, dataset, config):
     if dataset.is_data:
         df = df.DefinePerSample("weight", "1.0")
+    elif config.run3 and dataset.name in samples.vprocs_minnlo_2026LowPU:
+        # Preserve the generator-weight magnitudes of the PU5 MiNNLO samples.
+        df = df.Define("weight", "static_cast<double>(genWeight)")
     else:
         df = df.Define("weight", "std::copysign(1.0, genWeight)")
     return df.Define("isEvenEvent", "event % 2 == 0"), df.SumAndCount("weight")
@@ -166,28 +169,17 @@ def _select_run3_w_muon(df, pt_max):
 
 
 def _select_run3_leptons(df, muon, count, w_pt_max):
+    if not muon:
+        raise NotImplementedError("Run 3 low-pileup electron selection is unavailable")
     if count == 1:
-        if not muon:
-            raise NotImplementedError(
-                "Run 3 low-pileup W electron selection is unavailable"
-            )
         return _select_run3_w_muon(df, w_pt_max)
 
-    if muon:
-        selection = (
-            f"Muon_mediumId && Muon_pt > {LEPTON_PT_MIN} "
-            f"&& Muon_pfRelIso04_all < 0.15 && {_MUON_ACCEPTANCE}"
-        )
-    else:
-        selection = (
-            f"Electron_cutBased >= 3 && Electron_pt > {LEPTON_PT_MIN} "
-            "&& Electron_pfRelIso04_all < 0.15 && abs(Electron_eta) < 2.4 "
-            f"&& {_ELECTRON_GAP_VETO} && abs(Electron_dxy) < 0.05"
-        )
-
-    particle = "Muon" if muon else "Electron"
+    selection = (
+        f"Muon_mediumId && Muon_pt > {LEPTON_PT_MIN} "
+        f"&& Muon_pfRelIso04_all < 0.15 && {_MUON_ACCEPTANCE}"
+    )
     df = df.Define("goodLeptons", selection).Filter("Sum(goodLeptons) == 2")
-    df = _lepton_columns(df, particle, f"{particle}_pt")
+    df = _lepton_columns(df, "Muon", "Muon_pt")
     return df.Filter("(Lep_charge[0] + Lep_charge[1]) == 0")
 
 
@@ -233,38 +225,37 @@ def nominal_weight(df, dataset, args, config, corr_helpers, helicity_helpers):
 
 
 def prepare_met(df, dataset, args, config, recoil):
-    met = "MET" if not config.run3 else args.met
-    if config.run3 and met == "RawPFMET":
-        fallback_fields = [
-            field
-            for field in ("pt", "phi")
-            if not df.HasColumn(f"RawPFMET_{field}") and df.HasColumn(f"RawMET_{field}")
-        ]
-        if fallback_fields:
-            logger.warning(
-                f"{dataset.name}: missing RawPFMET branches for "
-                f"{', '.join(fallback_fields)}. Using RawMET instead"
-            )
-
-        # NanoAODv15 uses RawPFMET; the recoil calibration reads RawMET.
-        source, target = ("RawPFMET", "RawMET") if recoil else ("RawMET", "RawPFMET")
-        fields = ("pt", "phi", "sumEt") if recoil else ("pt", "phi")
-        for field in fields:
-            if not df.HasColumn(f"{target}_{field}") and df.HasColumn(
-                f"{source}_{field}"
-            ):
-                df = df.Alias(f"{target}_{field}", f"{source}_{field}")
+    met_columns = ("MET_pt", "MET_phi")
     if config.run3:
-        input_met = "RawMET" if recoil and met == "RawPFMET" else met
-        for field in ("pt", "phi"):
-            if not df.HasColumn(f"{input_met}_{field}"):
-                raise RuntimeError(
-                    f"Missing {input_met}_{field} in dataset {dataset.name}"
-                )
+        prefix = lowpu_config.RUN3_MET_BRANCHES[args.met]
+        met_columns = (f"{prefix}_pt", f"{prefix}_phi")
+        raw_met_columns = ("RawMET_pt", "RawMET_phi")
+        if (
+            args.met == "RawPFMET"
+            and not all(df.HasColumn(col) for col in met_columns)
+            and all(df.HasColumn(col) for col in raw_met_columns)
+        ):
+            logger.warning(
+                f"{dataset.name}: incomplete RawPFMET branches. Using RawMET instead"
+            )
+            met_columns = raw_met_columns
+        for col in met_columns:
+            if not df.HasColumn(col):
+                raise RuntimeError(f"Missing {col} in dataset {dataset.name}")
+
+        # The recoil diagnostic histograms use the legacy RawMET_sumEt name.
+        if (
+            recoil is not None
+            and args.recoilHists
+            and not df.HasColumn("RawMET_sumEt")
+            and df.HasColumn("RawPFMET_sumEt")
+        ):
+            df = df.Alias("RawMET_sumEt", "RawPFMET_sumEt")
+
     if recoil is None:
-        for field in ("pt", "phi"):
-            df = df.Alias(f"MET_corr_rec_{field}", f"{met}_{field}")
-    return df
+        df = df.Alias("MET_corr_rec_pt", met_columns[0])
+        df = df.Alias("MET_corr_rec_phi", met_columns[1])
+    return df, met_columns if config.run3 else None
 
 
 def add_trigger_match_histogram(df, results):
@@ -343,10 +334,11 @@ def add_systematics(
                 cols,
                 base_name=name,
                 for_wmass=boson == "W",
+                book_uncorr=not (config.run3 and boson == "W" and name == "nominal"),
             )
         if not config.run3 and args.flavor in ("mu", "mumu"):
             df = _add_muon_efficiency_hists(df, results, name, axes, cols)
-        if not config.run3 and recoil is not None and args.recoilUnc:
+        if recoil is not None and args.recoilUnc:
             add_recoil_unc = (
                 recoil.add_recoil_unc_W if boson == "W" else recoil.add_recoil_unc_Z
             )

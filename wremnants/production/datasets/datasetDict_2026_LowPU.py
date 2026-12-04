@@ -36,6 +36,8 @@ dataDict = {
         "lumicsv": lumicsv_el,
         "lumijson": lumijson,
     },
+    # Signal cross sections are from the POWHEG stage-3 integration
+    # (pwg-st3-*-stat.dat) in the 13.6 TeV MiNNLO pdf3 gridpacks on CVMFS.
     "Zmumu": {
         **_pu5_signal_paths("DYJetsToMuMu"),
         "xsec": 2103.8,
@@ -45,7 +47,8 @@ dataDict = {
         "filepaths": [
             "{BASE_PATH}/{ERA}/TODO_DYJetsToEE",
         ],
-        "xsec": 9134.3,
+        # The dielectron gridpack uses the same integration as the dimuon gridpack.
+        "xsec": 2103.8,
         "group": "Zee",
     },
     "Wplusmunu": {
@@ -55,7 +58,7 @@ dataDict = {
     },
     "Wminusmunu": {
         **_pu5_signal_paths("WminusJetsToMuNu"),
-        "xsec": common.xsec_WminusJetsToLNu,
+        "xsec": 9134.3,
         "group": "Wmunu",
     },
     "Wplusenu": {

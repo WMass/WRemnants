@@ -196,7 +196,7 @@ def match_prompt_lepton(df, dataset):
 
 
 def apply_recoil(df, results, dataset):
-    df = lowpu_histmaker.prepare_met(df, dataset, args, config, recoil)
+    df, met_columns = lowpu_histmaker.prepare_met(df, dataset, args, config, recoil)
     if recoil is None:
         return df
     if not config.run3:
@@ -216,6 +216,7 @@ def apply_recoil(df, results, dataset):
         uncorrected_lepton,
         ["lep_pt", "lep_eta", "lep_phi", "lep_charge"],
         mtw_min=mtw_min,
+        met_columns=met_columns,
         **fakerate,
     )
 
@@ -278,7 +279,12 @@ def add_run3_histograms(df, results, dataset):
         else "weight"
     )
     results.append(
-        df.HistoBoost("nominal_uncorr", nominal_axes, [*nominal_cols, uncorr_weight])
+        df.HistoBoost(
+            "nominal_uncorr",
+            nominal_axes,
+            [*nominal_cols, uncorr_weight],
+            storage=hist.storage.Weight(),
+        )
     )
 
     # Finer pt/eta binning for plotting purposes (the pt/eta axes in `nominal`
@@ -362,7 +368,7 @@ def build_graph(df, dataset):
         if dataset.name in samples.vprocs
         else None
     )
-    df, weightsum = lowpu_histmaker.event_weights(df, dataset)
+    df, weightsum = lowpu_histmaker.event_weights(df, dataset, config)
     df, axes, cols = add_generator_histograms(df, results, dataset, helicity_helpers)
 
     df = lowpu_histmaker.select_leptons(df, dataset, args, config, count=1)

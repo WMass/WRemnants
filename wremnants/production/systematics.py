@@ -672,6 +672,7 @@ def add_theory_corr_hists(
     modify_central_weight,
     isW,
     base_name="nominal",
+    book_uncorr=True,
     **kwargs,
 ):
 
@@ -682,15 +683,16 @@ def add_theory_corr_hists(
         logger.debug(f"Now at generator {i}: {generator}")
 
         if i == 0 and modify_central_weight:
-            add_syst_hist(
-                results,
-                df,
-                f"{base_name}_uncorr",
-                axes,
-                cols,
-                "nominal_weight_uncorr",
-                **kwargs,
-            )
+            if book_uncorr:
+                add_syst_hist(
+                    results,
+                    df,
+                    f"{base_name}_uncorr",
+                    axes,
+                    cols,
+                    "nominal_weight_uncorr",
+                    **kwargs,
+                )
             if base_name == "nominal":
                 add_syst_hist(
                     results,
@@ -1356,6 +1358,7 @@ def add_theory_hists(
     addhelicity=False,
     nhelicity=6,
     storage_type=hist.storage.Double(),
+    book_uncorr=True,
 ):
     logger.debug(
         f"Make theory histograms for {dataset_name} dataset, histogram {base_name}"
@@ -1413,6 +1416,7 @@ def add_theory_hists(
             theory_corrs,
             modify_central_weight=not args.theoryCorrAltOnly,
             isW=not isZ,
+            book_uncorr=book_uncorr,
             **info,
         )
 

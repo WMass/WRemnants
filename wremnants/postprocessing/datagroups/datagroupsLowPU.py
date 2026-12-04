@@ -48,11 +48,9 @@ def make_datagroups_lowPU(dg, excludeGroups=None, filterGroups=None):
         add_group_if_nonempty("Diboson", startswith=["Diboson", "WW", "WZ", "ZZ"])
         add_group_if_nonempty("QCD", startswith="QCD")
     else:
-        dg.addGroup(
+        add_group_if_nonempty(
             "Other",
-            members=dg.get_members_from_results(
-                not_startswith=["Zmumu", "Zee", "Ztautau", "QCD"]
-            ),
+            not_startswith=["Zmumu", "Zee", "Ztautau", "QCD"],
         )
 
     dg.filterGroups(filterGroups)
