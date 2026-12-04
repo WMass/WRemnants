@@ -197,7 +197,7 @@ def makeFilelist(
     return toreturn
 
 
-def getDataPath(nanoVersion="v9"):
+def getDataPath(nanoVersion="v9", era=None):
     import socket
 
     # Explicit override wins (containers, custom mounts, CI runners).
@@ -215,7 +215,7 @@ def getDataPath(nanoVersion="v9"):
     if any(n.endswith(".cern.ch") for n in names):
         base_path = "/scratch/shared/NanoAOD"
     elif any(n.endswith(".mit.edu") for n in names):
-        if nanoVersion == "v15":
+        if nanoVersion == "v15" and era != "2026_LowPU":
             # output area of the NanoV15 productions (CRAB site T3_US_MIT)
             base_path = "/ceph/submit/data/group/cms/store/group/zmass/NanoAOD"
         else:
@@ -278,7 +278,7 @@ def getDatasets(
         mc_tags = version_tags["mc"]
 
     if not base_path:
-        base_path = getDataPath(nanoVersion)
+        base_path = getDataPath(nanoVersion, era=era)
     logger.info(f"Loading NanoAOD {nanoVersion} samples from {base_path}.")
 
     module = importlib.import_module(f"wremnants.production.datasets.datasetDict_{era}")
@@ -319,16 +319,23 @@ def getDatasets(
         nfiles = maxFiles
         if type(maxFiles) == dict:
             nfiles = maxFiles[sample] if sample in maxFiles else -1
-        paths = makeFilelist(
-            info["filepaths"],
-            nfiles,
-            base_path=base_path_sample,
-            nano_prod_tags=prod_tags,
-            is_data=is_data,
-            oneMCfileEveryN=oneMCfileEveryN,
-            era=era,
-            nano_version=nanoVersion,
-        )
+        # Alternative layouts can mirror the same dataset. Use a single layout.
+        layouts = [info["filepaths"]]
+        if fallback_filepaths := info.get("fallback_filepaths"):
+            layouts.append(fallback_filepaths)
+        for filepaths in layouts:
+            paths = makeFilelist(
+                filepaths,
+                nfiles,
+                base_path=base_path_sample,
+                nano_prod_tags=prod_tags,
+                is_data=is_data,
+                oneMCfileEveryN=oneMCfileEveryN,
+                era=era,
+                nano_version=nanoVersion,
+            )
+            if paths or nfiles == 0:
+                break
 
         if checkFileForZombie:
             paths = [p for p in paths if not is_zombie(p)]
@@ -337,7 +344,7 @@ def getDatasets(
 
         if not paths:
             logger.warning(
-                f"Failed to find any files for dataset {sample}. Looking at {info['filepaths']}. Skipping!"
+                f"Failed to find any files for dataset {sample}. Looking at {filepaths}. Skipping!"
             )
             continue
 

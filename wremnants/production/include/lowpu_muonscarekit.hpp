@@ -71,19 +71,21 @@ const double MuonScarekitCB::sqrt2 = sqrt(2.0);
 
 namespace muonscarekit_impl {
 TFile *tf_scale = TFile::Open(
-    "wremnants-data/data/lowPU/muonscarekit/step3_correction.root", "READ");
+    "wremnants-data/data/calibration/muonscarekit_5TeV_step3_correction.root",
+    "READ");
 TH2D *h_M_DATA = (TH2D *)tf_scale->Get("M_DATA");
 TH2D *h_A_DATA = (TH2D *)tf_scale->Get("A_DATA");
 TH2D *h_M_SIG = (TH2D *)tf_scale->Get("M_SIG");
 TH2D *h_A_SIG = (TH2D *)tf_scale->Get("A_SIG");
 
 TFile *tf_cb = TFile::Open(
-    "wremnants-data/data/lowPU/muonscarekit/step2_fitresults.root", "READ");
+    "wremnants-data/data/calibration/muonscarekit_5TeV_step2_fitresults.root",
+    "READ");
 TH3D *h_cb = (TH3D *)tf_cb->Get("h_results_cb");
 TH3D *h_poly = (TH3D *)tf_cb->Get("h_results_poly");
 
-TFile *tf_k =
-    TFile::Open("wremnants-data/data/lowPU/muonscarekit/step4_k.root", "READ");
+TFile *tf_k = TFile::Open(
+    "wremnants-data/data/calibration/muonscarekit_5TeV_step4_k.root", "READ");
 TH2D *h_k_data = (TH2D *)tf_k->Get("k_hist_DATA");
 TH2D *h_k_sig = (TH2D *)tf_k->Get("k_hist_SIG");
 } // namespace muonscarekit_impl

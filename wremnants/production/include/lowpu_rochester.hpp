@@ -4,9 +4,9 @@
 #include "defines.hpp"
 #include <eigen3/Eigen/Dense>
 #include <eigen3/unsupported/Eigen/CXX11/Tensor>
+#include <fstream>
 #include <random>
 #include <string>
-#include <fstream>
 
 // #include <boost/math/special_functions/erf.hpp>
 #include <TMath.h>
@@ -604,8 +604,8 @@ double RoccoR::kScaleAndSmearMCerror(int Q, double pt, double eta, double phi,
 // RoccoR("wremnants/data/lowPU/rochester/RoccoR2017.txt"); //
 // https://gitlab.cern.ch/akhukhun/roccor
 RoccoR *rochester = new RoccoR(
-    "wremnants-data/data/lowPU/rochester/RoccoR_lowPU_v0.txt"); // v0 version
-                                                                // for lowPU
+    "wremnants-data/data/calibration/RoccoR_lowPU_v0.txt"); // v0 version
+                                                            // for lowPU
 
 Vec_f applyRochesterMC(Vec_f pt, Vec_f eta, Vec_f phi, Vec_f ch, Vec_i gen_idx,
                        Vec_f gen_pt, Vec_i nTrackerLayers, unsigned int run,
@@ -633,10 +633,10 @@ Vec_f applyRochesterMC(Vec_f pt, Vec_f eta, Vec_f phi, Vec_f ch, Vec_i gen_idx,
                rochester->kSpreadMC(ch[i], pt[i], eta[i], phi[i],
                                     gen_pt.at(gen_idx.at(i)), fluctuation, 0);
     else
-      res[i] = 1.0000 * pt[i] *
-               rochester->kSmearMC(ch[i], pt[i], eta[i], phi[i],
-                                   nTrackerLayers.at(i), unif(rng),
-                                   fluctuation, 0);
+      res[i] =
+          1.0000 * pt[i] *
+          rochester->kSmearMC(ch[i], pt[i], eta[i], phi[i],
+                              nTrackerLayers.at(i), unif(rng), fluctuation, 0);
   }
 
   return res;
