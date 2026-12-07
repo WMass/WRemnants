@@ -16,8 +16,8 @@ merged_groups = {
     "Z": {
         "Zmumu": ["Zmumu"],
         "Ztautau": ["Ztautau"],
-        # 2 < m < 10 GeV, no QCD theory corrections, its own MiNNLO scale uncertainties
-        "ZmumuLowMass": ["Zmumu2to10"],
+        # 2 m_mu < m < 10 GeV, no QCD theory corrections, its own MiNNLO scale uncertainties
+        "ZmumuLowMass": ["Zmumu2to10", "Zmumu0p2to2"],
     },
     "W": {
         "Wmunu": ["Wplusmunu", "Wminusmunu", "Wmunu"],

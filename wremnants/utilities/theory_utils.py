@@ -322,6 +322,7 @@ pdfMap_private2026 = {
 }
 
 private2026_pdf_datasets = [
+    "Zmumu0p2to2_2016PostVFP",
     "Zmumu2to10_2016PostVFP",
     "Zmumu2to10DefaultScales_2016PostVFP",
 ]
@@ -329,6 +330,7 @@ private2026_pdf_datasets = [
 # datasets below the mass range of the QCD theory corrections (m > 10 GeV for the Z): the QCD
 # corrections and their variations are not applied to them, the EW corrections are
 datasets_without_qcd_corr = [
+    "Zmumu0p2to2_2016PostVFP",
     "Zmumu2to10_2016PostVFP",
     "Zmumu2to10DefaultScales_2016PostVFP",
 ]
@@ -336,6 +338,7 @@ datasets_without_qcd_corr = [
 # datasets generated with largeptscales 1 as nominal: their MEParamWeightAltSet3 holds the
 # default scales, so --highptscales leaves them as they are
 datasets_largeptscales_nominal = [
+    "Zmumu0p2to2_2016PostVFP",
     "Zmumu2to10_2016PostVFP",
 ]
 
@@ -349,9 +352,27 @@ datasets_own_helicity_xsecs = {
     # default-scale validation sample: no helicity cross sections of its own, so no
     # qcdScaleByHelicity rather than the Z ones (it is below their mass range too)
     "Zmumu2to10DefaultScales_2016PostVFP": "Zmumu2to10DefaultScales",
+    # 2 m_mu < m < 2 GeV: its LHE pre-selection and GEN muon filter sculpt the decay angles,
+    # so it has no helicity cross sections of its own. It uses the 2-10 GeV ones, with their
+    # mass bin extended down to 0 (own_helicity_xsecs_mass_edges): the angular coefficients
+    # depend on m only through m/pT, which is small at the pT of the W selection
+    "Zmumu0p2to2_2016PostVFP": "Zmumu0p2to2",
 }
 own_helicity_xsecs_files = {
     "Zmumu2to10": "w_z_helicity_xsecs_Zmumu2to10_largeptscales.hdf5",
+    "Zmumu0p2to2": "w_z_helicity_xsecs_Zmumu2to10_largeptscales.hdf5",
+}
+# replaced edges of the massVgen axis of the helicity cross sections of a key of
+# own_helicity_xsecs_files (same number of bins), for samples outside the mass range of the file
+own_helicity_xsecs_mass_edges = {
+    "Zmumu0p2to2": [0.0, 10.0],
+}
+
+# datasets generated with massless leptons in the matrix element close to the dilepton
+# threshold: weighted with the threshold factor beta (3 - beta^2) / 2 of gamma* -> l l,
+# beta = sqrt(1 - 4 m_l^2 / m_ll^2) at the LHE dilepton mass
+datasets_lepton_mass_threshold = {
+    "Zmumu0p2to2_2016PostVFP": 0.1056583755,  # muon mass (GeV)
 }
 
 

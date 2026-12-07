@@ -66,6 +66,20 @@ dataDict = {
         "xsec": common.xsec_DYJetsToMuMuMass2to10BornPt10,
         "group": "Zmumu",
     },
+    # private production (2026) below 2 GeV, 2 m_mu < m < 2 GeV (generated from 0.2115 GeV),
+    # same generator setup and weights as the 2-10 GeV sample (largeptscales nominal, Born
+    # pT > 10 GeV), plus an LHE pre-selection on the kinematics the shower can reach and a GEN
+    # filter on a muon with pT > 20 GeV, |eta| < 2.5 (no events without such a muon). The
+    # cross section is that of the filtered sample, from event counts (the analysis uses only
+    # the sign of the event weight). Massless muons in the matrix element: corrected with the
+    # threshold factor (theory_utils.datasets_lepton_mass_threshold)
+    "Zmumu0p2to2_2016PostVFP": {
+        "filepaths": [
+            "{BASE_PATH}/DYJetsToMuMu_M-0p2to2_BornPt-10_largePtScales_H2ErratumFix_LHEPresel_MuFilterPt20_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/Nano{NANO_VERSION}MCPostVFP_{NANO_PROD_TAG}",
+        ],
+        "xsec": common.xsec_DYJetsToMuMuMass0p2to2BornPt10MuFilterPt20,
+        "group": "Zmumu",
+    },
     # the first 20M events of the same production, with the default MiNNLO scales: validation
     "Zmumu2to10DefaultScales_2016PostVFP": {
         "filepaths": [

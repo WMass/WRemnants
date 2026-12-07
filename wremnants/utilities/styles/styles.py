@@ -169,7 +169,7 @@ process_labels = {
     "Wtaunu": r"W$^{\pm}\to\tau\nu$",
     "W": r"W$^{\pm}\to\mu\nu/\tau\nu$",
     "DYlowMass": r"Z/$\gamma^{\star}\to\mu\mu$, $10<m<50$ GeV",
-    "ZmumuLowMass": r"Z/$\gamma^{\star}\to\mu\mu$, $2<m<10$ GeV",
+    "ZmumuLowMass": r"Z/$\gamma^{\star}\to\mu\mu$, $2m_{\mu}<m<10$ GeV",
     "PhotonInduced": r"$\gamma$-induced",
     "PhotonInducedQG": r"$\gamma$q-induced",
     "PhotonInducedGG": r"$\gamma\gamma$-induced",

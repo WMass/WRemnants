@@ -497,6 +497,8 @@ def define_theory_weights_and_corrs(
         df = generator_level_definitions.define_ew_vars(df)
 
     df = df.DefinePerSample("theory_weight_truncate", "10.")
+    # before any weight expression: it is part of all of them (build_weight_expr)
+    df = define_lepton_mass_threshold_weight(df, dataset_name)
     if (
         helicity_smoothing_helpers
         and "pdf_central" in helicity_smoothing_helpers.keys()
@@ -571,6 +573,10 @@ def build_weight_expr(df, exclude_weights=[]):
     if "central_weight" in valid_cols:
         logger.info("Adding additional central weight 'central_weight'")
         found_weights.append("central_weight")
+
+    if "lepton_mass_threshold_weight" in valid_cols:
+        logger.info("Adding the lepton mass threshold weight")
+        found_weights.append("lepton_mass_threshold_weight")
 
     weight_expr = "*".join(found_weights)
 
@@ -1196,10 +1202,49 @@ def make_helicity_smoothing_helpers(
                 filename=filename,
                 rebin_ptVgen=False,
                 return_tensor=True,
+                massVgen_edges=theory_utils.own_helicity_xsecs_mass_edges.get(key),
             )
         }
 
     return helicity_smoothing_helpers_procs
+
+
+def replace_axis_edges(h, axis_name, edges):
+    """Copy of h with the edges of the axis axis_name replaced (same number of bins)"""
+    ax = h.axes[axis_name]
+    if len(edges) != len(ax.edges):
+        raise ValueError(
+            f"{len(edges) - 1} bins given for the {axis_name} axis with {ax.size} bins"
+        )
+    new_ax = hist.axis.Variable(
+        edges,
+        name=axis_name,
+        underflow=ax.traits.underflow,
+        overflow=ax.traits.overflow,
+    )
+    axes = [new_ax if a.name == axis_name else a for a in h.axes]
+    hnew = hist.Hist(*axes, storage=h.storage_type())
+    hnew.view(flow=True)[...] = h.view(flow=True)
+    return hnew
+
+
+def define_lepton_mass_threshold_weight(df, dataset_name):
+    """Threshold factor beta (3 - beta^2) / 2 of gamma* -> l l for samples generated with
+    massless leptons in the matrix element (theory_utils.datasets_lepton_mass_threshold),
+    at the LHE dilepton mass; it multiplies the nominal weight"""
+    mass = theory_utils.datasets_lepton_mass_threshold.get(dataset_name)
+    if mass is None:
+        return df
+    logger.info(
+        f"{dataset_name}: lepton mass threshold weight with m_l = {mass} GeV at massVlhe"
+    )
+    return df.Define(
+        "lepton_mass_threshold_weight",
+        f"double r = 4. * {mass} * {mass} / (massVlhe * massVlhe);"
+        "if (r >= 1.) return 0.;"
+        "double beta = std::sqrt(1. - r);"
+        "return 0.5 * beta * (3. - beta * beta);",
+    )
 
 
 def helicity_smoothing_label(dataset_name):
@@ -1221,11 +1266,19 @@ def make_qcd_uncertainty_helper_by_helicity(
     rebin_absYVgen=False,
     rebin_massVgen=False,
     return_tensor=True,
+    massVgen_edges=None,
 ):
+    """massVgen_edges: replace the edges of the massVgen axis of the helicity cross
+    sections (same number of bins), to use them for a sample outside their mass range"""
 
     # load helicity cross sections from file
     with h5py.File(filename, "r") as h5file:
         results = base_io.load_results_h5py(h5file)
+
+    if massVgen_edges is not None:
+        for key, h in results.items():
+            if isinstance(h, hist.Hist) and "massVgen" in h.axes.name:
+                results[key] = replace_axis_edges(h, "massVgen", massVgen_edges)
 
     def get_helicity_xsecs(
         suffix="",
