@@ -52,7 +52,9 @@ happen at construction time, before any blinding offset is armed.
 
 import configparser
 import copy
+import inspect
 import re
+import types
 
 import numpy as np
 import tensorflow as tf
@@ -60,7 +62,6 @@ import tensorflow as tf
 from rabbit.param_models.param_model import ParamModel
 from wremnants.postprocessing.scetlib_ad import params as adp
 from wremnants.postprocessing.scetlib_ad import response as response_mod
-from wremnants.postprocessing.scetlib_ad.np_damping_wall import register_param_model
 from wremnants.postprocessing.scetlib_ad.response import (
     DEFAULT_RESPONSE_GROUP,
     RATIO_FLOOR_MIN,
@@ -361,12 +362,6 @@ class SCETlibADParamModel(ParamModel):
         )
 
         self._setup_priors(priors, prior_sigmas)
-        # np_damping_wall reads the physical lambdas from this model's
-        # scetlib_full_vector_tf; it finds the model through the fit's indata.
-        # rabbit hands every model its options; the wall needs which
-        # parameters --freezeParameters freezes.
-        self.rabbit_freeze_parameters = list(kwargs.get("freezeParameters") or [])
-        register_param_model(indata, self)
 
         print(
             f"[SCETlibADParamModel] {self.core} | {self._fold.describe()} | "
@@ -1253,3 +1248,72 @@ def _parse_kv(spec):
         k, v = item.split("=", 1)
         out[k.strip()] = float(v)
     return out
+
+
+# =============================================================================
+# the SCETlibADParamModel of a fit, for regularizers and constraints
+# =============================================================================
+
+
+def find_fitter():
+    """The rabbit Fitter arming the caller (Fitter.arm_regularizers), or None."""
+    fr = inspect.currentframe()
+    try:
+        f = fr.f_back
+        for _ in range(8):
+            if f is None:
+                return None
+            obj = f.f_locals.get("self")
+            if obj is not None and hasattr(obj, "tau") and hasattr(obj, "regularizers"):
+                return obj
+            f = f.f_back
+    finally:
+        del fr
+    return None
+
+
+def resolve_scetlib_model(pm):
+    """(SCETlibADParamModel, its index in pm.param_models or None).
+
+    ``pm`` is the model itself or a CompositeParamModel with exactly one of
+    them among its direct submodels (the saturated test).
+    """
+    if hasattr(pm, "scetlib_full_vector_tf"):
+        return pm, None
+    subs = getattr(pm, "param_models", None)
+    if subs is None:
+        raise ValueError(
+            f"the fit's param model ({type(pm).__name__}) is not a "
+            "SCETlibADParamModel or a composite containing one"
+        )
+    hits = [i for i, m in enumerate(subs) if hasattr(m, "scetlib_full_vector_tf")]
+    nested = [i for i, m in enumerate(subs) if hasattr(m, "param_models")]
+    if len(hits) != 1 or nested:
+        raise ValueError(
+            f"composite param model with {len(hits)} SCETlib submodel(s) and "
+            f"{len(nested)} nested composite(s); exactly one and no nesting is "
+            "supported"
+        )
+    return subs[hits[0]], hits[0]
+
+
+class _Recorder:
+    """Stands in for a submodel in the composite's compute(); keeps its input."""
+
+    def __init__(self, m):
+        self.npoi, self.npou, self.nparams = m.npoi, m.npou, m.nparams
+        self.seen = None
+
+    def compute(self, mparam, full=False):
+        self.seen = mparam
+        return 1.0
+
+
+def submodel_vector(composite, k, param):
+    """The vector the composite's own compute() hands submodel ``k``."""
+    recs = [_Recorder(m) for m in composite.param_models]
+    proxy = types.SimpleNamespace(
+        param_models=recs, npoi=composite.npoi, npou=composite.npou
+    )
+    type(composite).compute(proxy, param)
+    return recs[k].seen

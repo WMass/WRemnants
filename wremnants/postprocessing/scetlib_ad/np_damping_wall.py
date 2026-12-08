@@ -1,77 +1,60 @@
-"""Physical-damping wall on the NP lambdas of the SCETlib-AD param model.
+"""Keep the NP lambdas of the SCETlib-AD param model in the damping region.
 
-A wrong-sign lambda anti-damps the NP form factors (gamma_nu^NP > 0, f^NP growing
-with b_T), so sigma(qT) can go negative while the fitted yields stay finite. The
-wall keeps the PHYSICAL lambdas in the damping region: the entries of the
-SCETlibADParamModel's ``scetlib_full_vector_tf``, i.e. the values SCETlib is
-evaluated at (fitted lambdas through the model's theta -> physical map, held
-ones at the value the model pins, including ``xparam_default`` /
-``anchor_override`` / ``anchor_source=cache``). The model registers itself on
-the fit's indata (:func:`register_param_model`); the wall finds its parameters
-by name in the fit's ``parms`` and reads the NP forms from the card's recorded
-theory-correction runcard.
+The lambdas are the values SCETlib is evaluated at, read from the fit's
+SCETlibADParamModel (``scetlib_full_vector_tf``): fitted ones through the
+model's theta -> physical map, held ones at the value the model pins. The NP
+forms and the gen |Y| reach come from the card.
 
-Damping = the tanh argument is >= 0 for all b_T, i.e. a polynomial in u = b_T^2 is
-non-negative on u >= 0 (both forms are evaluated at the raw b_T in SCETlib):
+Damping means the tanh argument is >= 0 for all b_T, i.e. a polynomial in
+u = b_T^2 is non-negative on u >= 0:
 
   CS   gamma_nu^NP = -lambda_inf_nu*tanh(P(u)/lambda_inf_nu),
        P(u) = lambda2_nu*u + lambda4_nu*u^2 + lambda6_nu*u^3     (tanh_2: no u^3)
-       lambda_inf_nu > 0, lambda2_nu >= 0, leading coefficient >= 0, and for
-       tanh_6 the interior 4*lambda2_nu*lambda6_nu - relu(-lambda4_nu)^2 >= 0
-       (lambda4_nu >= -sqrt(4*lambda2_nu*lambda6_nu) when that product is held
-       or frozen, see reduce_interior)
+       lambda_inf_nu >= floor, lambda2_nu >= 0, leading coefficient >= 0, and
+       for tanh_6 4*lambda2_nu*lambda6_nu - relu(-lambda4_nu)^2 >= 0
   TMD  f^NP = exp(-2*lambda_inf*b*tanh(a)),  a*lambda_inf = b*Q(u),
        Q(u) = L2 + B*u + lambda6*u^2,  L2 = lambda2 + delta_lambda2*Y^2,
-       B = lambda4 + L2^3/(3*lambda_inf^2)  (the arctanh term of np_effective)
-       lambda_inf > 0 (both floors >= 1e-3, held or fitted), L2 >= 0, tanh_2: cubic = 3*lambda_inf^2*lambda4 + L2^3 >= 0,
-       tanh_6: lambda6 >= 0 and 36*lambda_inf^4*L2*lambda6 - relu(-cubic)^2 >= 0,
-       each at Y = 0 and Y = ymax (L2 is monotonic in Y^2); the interior as
-       cubic >= -sqrt(36*lambda_inf^4*L2*lambda6) when that product is constant.
+       B = lambda4 + L2^3/(3*lambda_inf^2)
+       lambda_inf >= floor, L2 >= 0, and tanh_2: 3*lambda_inf^2*lambda4 + L2^3
+       >= 0; tanh_6: lambda6 >= 0 and 36*lambda_inf^4*L2*lambda6
+       - relu(-(3*lambda_inf^2*lambda4 + L2^3))^2 >= 0; at Y = 0 and Y = ymax.
 
-Each condition is ``coeff >= bound`` with penalty P(bound - coeff), times
-exp(2*tau) from ``--regularizationStrength tau``. P is by default (``smooth=c2``)
-the C^2 ramp of width d > 0, ``smooth=relu2`` gives P = relu(x)^2:
+Each condition is ``coeff >= bound``. As a penalty (``-r``) it adds
+P(bound - coeff), times exp(2*tau) from ``--regularizationStrength tau``, with
+P the C^2 ramp of width d = NP_WALL_C2_DELTA / scale:
 
     P(x) = 0 (x <= 0),  x^3/(3d) (0 < x < d),  x^2 - d*x + d^2/3 (x >= d)
 
-The continuous curvature avoids a trust-krylov limit cycle at an active face, at
-the cost of at most ~d/2 extra overshoot. d = delta/scale, with scale the NP
-exponent per unit of coeff at b_T = bmax. The tanh_6 interior discriminants have
-no constant scale: they keep relu^2, or raise if ``smooth=c2`` is given explicitly.
+where scale is the NP exponent per unit of coeff at b_T = NP_WALL_BMAX. The
+tanh_6 discriminants have no such scale and use relu(x)^2. As hard
+constraints (trust-constr) the conditions are the rows.
 
-Options (``key=value``): ``smallb=<0|1>`` the small-b walls lambda2_nu >= 0 and
-L2 >= 0 (default 1); ``ymax=<float>`` the binding |Y| (default: the card's gen |Y|
-reach); ``margin=<float>`` the bound of every condition except the lambda_inf
-floors and the discriminants (default 0, the exact boundary: pair it with a stiff
-strength); ``smooth=<c2|relu2>``; ``delta=<float>`` (1e-3) and ``bmax=<float>``
-(12.6 GeV^-1), C^2 only. Usage, as a penalty or as hard trust-constr constraints:
+Options: ``smallb=<0|1>`` the lambda2_nu >= 0 and L2 >= 0 conditions (1);
+``ymax=<float>`` the |Y| of the second TMD endpoint (the card's gen |Y| reach);
+``margin=<float>`` the bound of every condition except the lambda_inf floors
+and the discriminants (0).
 
     rabbit_fit.py ... --regularizationStrength 8 \\
       -r wremnants.postprocessing.scetlib_ad.np_damping_wall.NPDampingWall \\
          wremnants.postprocessing.scetlib_ad.np_damping_wall.NPDampingMapping \\
          [key=value ...]
     rabbit_fit.py ... --minimizerMethod trust-constr --constraints \\
-      wremnants.postprocessing.scetlib_ad.np_damping_wall.NPDomainConstraints margin=0
+      wremnants.postprocessing.scetlib_ad.np_damping_wall.NPDomainConstraints \\
+      [key=value ...]
 """
 
 import numpy as np
 
-# rabbit / TF imports are deferred to the lazy class factories at the bottom, so
-# damping_conditions() and the theta -> physical map import without them.
 from wremnants.postprocessing.scetlib_ad import params as adp
 from wremnants.postprocessing.scetlib_ad.response import (
     CORR_CONFIG_META_KEY,
     corr_config_from_meta,
 )
 
-# Forms with damping conditions; anything else raises rather than guessing.
 SUPPORTED_FORMS = ("tanh_2", "tanh_6")
-
-# SCETlib backward-compatibility aliases that resolve to a supported form.
 _FORM_ALIASES = {"hyp_tangent": "tanh_2"}
 
-# The lambdas each side's conditions read, per form (the names used by
-# damping_conditions()).
+# the lambdas each side's conditions read, per form
 _CS_LAMBDAS = {
     "tanh_2": ("lambda_inf_nu", "lambda2_nu", "lambda4_nu"),
     "tanh_6": ("lambda_inf_nu", "lambda2_nu", "lambda4_nu", "lambda6_nu"),
@@ -81,102 +64,27 @@ _TMD_LAMBDAS = {
     "tanh_6": ("lambda_inf", "lambda2", "lambda4", "delta_lambda2", "lambda6"),
 }
 
-# Gen |Y| axis names searched for the binding |Y|, in the response auxiliary
-# (reco fits) or the fit channel's axes (gen_level=1).
 ABSY_AXIS_NAMES = ("absYVGen", "absYVgenSig", "yVGen")
-
-# Values of SCETlib's separate TMD-PDF NP factor (np_model_tmd) accepted as off;
-# the TMD conditions below do not cover it.
 _NP_MODEL_TMD_OFF = ("off", "none", "")
 
-LAMBDA_INF_FLOOR = 1e-3  # positive floor on the lambda_inf saturation scales
-NP_DAMPING_MARGIN = 0.0  # default bound: each damping coeff >= this
-
-SMOOTH_MODES = ("relu2", "c2")
-NP_WALL_SMOOTH = "c2"
-# C^2 ramp width, in units of the NP exponent at b_T = NP_WALL_BMAX
-NP_WALL_C2_DELTA = 1e-3
-# largest b_T [GeV^-1] of the AD cache's b_T grid
-NP_WALL_BMAX = 12.6
+LAMBDA_INF_FLOOR = 1e-3
+NP_DAMPING_MARGIN = 0.0
+NP_WALL_C2_DELTA = 1e-3  # ramp width in the NP exponent at b_T = NP_WALL_BMAX
+NP_WALL_BMAX = 12.6  # GeV^-1, the largest b_T of the AD cache grid
 
 
-# Attribute of the fit's indata listing the SCETlibADParamModels built on it:
-# the wall reads the physical lambdas from the model's scetlib_full_vector_tf.
-PARAM_MODEL_REGISTRY_ATTR = "_scetlib_ad_param_models"
-
-
-def register_param_model(indata, model):
-    """Record ``model`` on ``indata`` for the wall (SCETlibADParamModel does it)."""
-    registry = getattr(indata, PARAM_MODEL_REGISTRY_ATTR, None)
-    if registry is None:
-        registry = []
-        setattr(indata, PARAM_MODEL_REGISTRY_ATTR, registry)
-    if not any(m is model for m in registry):
-        registry.append(model)
-
-
-def _param_names(model):
-    return [p.decode() if isinstance(p, bytes) else str(p) for p in model.params]
-
-
-def registered_param_model(indata, parms):
-    """The one registered SCETlibADParamModel whose parameters are all in
-    ``parms`` (the fit's parameter names), or raise."""
-    names = set(np.asarray(parms).astype(str))
-    found = [
-        m
-        for m in getattr(indata, PARAM_MODEL_REGISTRY_ATTR, None) or []
-        if set(_param_names(m)) <= names
-    ]
-    if len(found) != 1:
+def _parse_margin(value):
+    margin = float(value)
+    if not np.isfinite(margin) or margin < 0.0:
         raise ValueError(
-            "np_damping_wall: the wall needs exactly one SCETlibADParamModel "
-            f"in this fit to read the physical lambdas from, found {len(found)}. "
-            "It evaluates the lambdas through the model's "
-            "scetlib_full_vector_tf, i.e. exactly where SCETlib is evaluated "
-            "(fitted ones through the model's theta -> physical map, held ones "
-            "at the value the model pins, including xparam_default / "
-            "anchor_override / anchor_source=cache); rebuilding them from the "
-            "card could wall a different point."
+            f"np_damping_wall: margin must be finite and >= 0, got {value!r}"
         )
-    return found[0]
-
-
-def _parse_positive(value, what):
-    """A finite float > 0, or raise."""
-    try:
-        out = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"np_damping_wall: {what} must be a number, got {value!r}"
-        ) from None
-    if not np.isfinite(out) or out <= 0.0:
-        raise ValueError(
-            f"np_damping_wall: {what} must be finite and > 0, got {value!r}"
-        )
-    return out
-
-
-def _parse_smooth(value):
-    mode = str(value).strip().lower()
-    if mode not in SMOOTH_MODES:
-        raise ValueError(
-            f"np_damping_wall: smooth must be one of {SMOOTH_MODES}, got {value!r}"
-        )
-    return mode
+    return margin
 
 
 def c2_ramp(x, delta, maximum=np.maximum, where=np.where):
-    """The C^2 penalty P(x) of the module docstring.
-
-    A select on the STRICT ``x < delta``: relu(x)^3/(3d) below, x^2 - d x + d^2/3
-    at and above. Both branches are finite polynomials everywhere, so autodiff
-    of the select is the selected branch's derivative, exact also AT x = d. (A
-    clip(x, 0, d) + relu(x - d) sum is not: at x == d both tf.minimum and
-    tf.maximum pass the gradient on, giving P' = 2d and P'' = 4.) At x = 0
-    the relu's tie only multiplies relu(x)^2 = 0. Pass ``tf.maximum`` /
-    ``tf.where`` to evaluate it in TF.
-    """
+    """The C^2 penalty P(x). A select on x < delta, so that autodiff is exact
+    at x = delta too; pass tf.maximum / tf.where to evaluate it in TF."""
     xc = maximum(x, 0.0)
     return where(
         x < delta,
@@ -185,41 +93,18 @@ def c2_ramp(x, delta, maximum=np.maximum, where=np.where):
     )
 
 
-def _parse_margin(value):
-    """A validated damping margin: a finite float >= 0, or raise."""
-    try:
-        margin = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"np_damping_wall: margin must be a number, got {value!r}"
-        ) from None
-    if not np.isfinite(margin) or margin < 0.0:
-        raise ValueError(
-            f"np_damping_wall: margin must be finite and >= 0, got {value!r}. "
-            "A negative margin would wall a region PAST the damping boundary, "
-            "i.e. admit anti-damping lambdas as 'physical'."
-        )
-    return margin
-
-
 def resolve_form(form, side):
-    """Canonical SUPPORTED_FORMS name for a runcard's NP form, or raise."""
     raw = str(form).strip().lower()
     resolved = _FORM_ALIASES.get(raw, raw)
     if resolved not in SUPPORTED_FORMS:
         raise NotImplementedError(
-            f"np_damping_wall: no damping walls for the {side} form {form!r}"
-            + (f" (an alias of {resolved!r})" if resolved != raw else "")
-            + f"; supported: {sorted(SUPPORTED_FORMS)}. Add walls for it, or run "
-            "that side with a supported form. Guessing tanh_2's conditions for "
-            "another functional form would report a tune as physical when it is "
-            "not, which is the failure this refusal exists to prevent."
+            f"np_damping_wall: no damping conditions for the {side} form "
+            f"{form!r}; supported: {list(SUPPORTED_FORMS)}"
         )
     return resolved
 
 
 def _section(cfg, name):
-    """A runcard section as a lowercased-key dict (both spellings occur)."""
     body = cfg.get(name)
     if not isinstance(body, dict):
         return {}
@@ -227,44 +112,26 @@ def _section(cfg, name):
 
 
 def forms_from_corr_config(cfg):
-    """``(np_model, np_model_nu)`` canonical forms from a correction runcard.
-
-    ``params.CORR_REFUSE_KEYS`` refuses a cache whose NP forms differ from the
-    correction's, so these are the forms the fit evaluates.
-    """
+    """``(np_model, np_model_nu)`` of a correction runcard."""
     npsec = _section(cfg, "Nonperturbative")
     missing = [k for k in ("np_model", "np_model_nu") if k not in npsec]
     if missing:
         raise ValueError(
-            f"np_damping_wall: the recorded correction runcard has no "
-            f"Nonperturbative.{missing} entry, so the NP functional form is "
-            "unknown and the wall cannot know which conditions to impose. "
-            "There is deliberately no default: SCETlib's own fallback is tanh_2 "
-            "for both sides, and silently assuming it would wall the wrong "
-            "function for any other build."
+            f"np_damping_wall: the correction runcard has no Nonperturbative.{missing}"
         )
     tmd = str(npsec.get("np_model_tmd", "off")).strip().lower()
     if tmd not in _NP_MODEL_TMD_OFF:
         raise NotImplementedError(
-            f"np_damping_wall: the correction has Nonperturbative.np_model_tmd "
-            f"= {tmd!r}, a SECOND (flavour-dependent TMD-PDF) nonperturbative "
-            "factor on top of np_model. Its damping conditions are not "
-            "implemented here, so the TMD walls below would be incomplete."
+            f"np_damping_wall: Nonperturbative.np_model_tmd = {tmd!r} is not covered"
         )
     return (
-        resolve_form(npsec["np_model"], "TMD (f^NP, np_model)"),
-        resolve_form(npsec["np_model_nu"], "CS (gamma_nu, np_model_nu)"),
+        resolve_form(npsec["np_model"], "TMD"),
+        resolve_form(npsec["np_model_nu"], "CS"),
     )
 
 
 def _binding_absY(indata):
-    """Largest |Y| the fit's gen grid reaches, from the card: the TMD walls' Y_max.
-
-    The delta_lambda2 wall scales as 1/Y_max^2, so this is derived, not assumed.
-    Read from the response auxiliary's ``gen_axes`` (reco fits) or the fit
-    channel's own axes (``gen_level=1``). Returns ``(ymax, {source: value})``;
-    raises if no gen |Y| axis is found or the sources disagree.
-    """
+    """``(ymax, {source: value})``: the gen |Y| reach of the card."""
     found = {}
     for group, bundle in (getattr(indata, "auxiliary", None) or {}).items():
         if not isinstance(bundle, dict):
@@ -285,75 +152,36 @@ def _binding_absY(indata):
                 )
     if not found:
         raise ValueError(
-            "np_damping_wall: the card exposes no gen rapidity axis "
-            f"(looked for {list(ABSY_AXIS_NAMES)} in the response auxiliary's "
-            "gen_axes and in the fit channels' axes), so the binding |Y| for "
-            "the f^NP walls is unknown. The reco channel's own yll is NOT a "
-            "substitute -- it is the dilepton rapidity, not the boson gen "
-            "rapidity the NP model's Y argument is. Pass ymax=<float> to state "
-            "it, and say why in the fit's notes."
+            f"np_damping_wall: no gen |Y| axis ({list(ABSY_AXIS_NAMES)}) on the "
+            "card; pass ymax=<float>"
         )
     values = sorted(set(round(v, 12) for v in found.values()))
     if len(values) > 1:
         raise ValueError(
-            "np_damping_wall: the card's gen rapidity axes disagree on their "
-            f"reach: {found}. One of them is not the grid the model evaluates, "
-            "so pass ymax=<float> explicitly."
+            f"np_damping_wall: the gen |Y| axes disagree: {found}; pass ymax=<float>"
         )
     return values[0], found
 
 
-# --- theta -> physical -------------------------------------------------------
-#
-# params.REPARAM holds only the width for kind "unit"; the offset is the
-# correction's anchor (as in param_model._register_params). Stored as the
-# quadratic (anchor, width, 0).
-
-
 def physical_spec(cfg, name):
-    """``(kind, coeffs)`` mapping this parameter's theta to its physical value.
-
-    Kinds mirror ``params.REPARAM`` plus the identity branch:
-      ``None``   value = theta            (no REPARAM entry: lambda_inf,
-                                           lambda_inf_nu -- fitted, if ever,
-                                           in physical units)
-      ``"quad"`` value = c0 + c1*theta + c2*theta^2   ("unit" resolves to this
-                                           with (anchor, width, 0))
-      ``"log"``  value = exp(theta*L)
-
-    Raises on an unknown kind rather than treating it as the identity, which
-    would put the wall on the wrong coordinate.
-    """
+    """``(kind, coeffs)`` of the card's theta -> physical map for ``name``:
+    None (identity), "quad" (c0 + c1*theta + c2*theta^2) or "log" (exp(theta*L))."""
     spec = adp.reparam(name)
     if spec is None:
         return (None, ())
     kind, coeffs = spec
-    if kind == "log":
-        return ("log", tuple(float(c) for c in coeffs))
-    if kind == "quad":
-        return ("quad", tuple(float(c) for c in coeffs))
+    if kind in ("log", "quad"):
+        return (kind, tuple(float(c) for c in coeffs))
     if kind == "unit":
         (width,) = coeffs
         anchor = adp.corr_anchor_value(cfg, name)
         if anchor is None:
-            raise ValueError(
-                f"np_damping_wall: {name} is a unit nuisance (physical = anchor "
-                f"+ {float(width)} * theta) but the recorded correction runcard "
-                f"carries no anchor for it "
-                f"({'.'.join(str(p) for p in adp.corr_anchor_key(name)[:2])}). "
-                "The wall would then be walling theta, not the physical lambda."
-            )
+            raise ValueError(f"np_damping_wall: the card carries no anchor for {name}")
         return ("quad", (float(anchor), float(width), 0.0))
-    raise ValueError(
-        f"np_damping_wall: params.REPARAM kind {kind!r} for {name} is not "
-        "implemented here. Add it (and keep it identical to "
-        "param_model._physical), or the wall silently constrains the wrong "
-        "coordinate."
-    )
+    raise ValueError(f"np_damping_wall: REPARAM kind {kind!r} of {name} not handled")
 
 
 def physical_from_theta(spec, theta, exp=np.exp):
-    """Apply a :func:`physical_spec` map. Works on numpy scalars or TF tensors."""
     kind, coeffs = spec
     if kind is None:
         return theta
@@ -364,17 +192,12 @@ def physical_from_theta(spec, theta, exp=np.exp):
     return c0 + c1 * theta + c2 * theta * theta
 
 
-# --- the conditions ---------------------------------------------------------
-
-
 class Condition:
-    """One damping condition, ``coeff(values) >= bound``.
+    """``coeff(values, relu2) >= bound``, reading the lambdas ``names``.
 
-    ``names`` are the physical lambdas ``coeff`` reads, which is what lets the
-    caller tell a condition the fit can move from one fixed by HELD lambdas.
-    ``coeff`` is written with ``+ - *`` and ``relu2`` only, so the same object
-    evaluates in numpy (diagnostics, held-lambda checks) and in TF (the
-    penalty).
+    ``scale``: the NP exponent per unit of coeff at b_T = bmax (None: no C^2
+    ramp). ``held_bound``: what the condition is checked against when every
+    lambda it reads is held. ``interior``: set on the tanh_6 discriminants.
     """
 
     def __init__(
@@ -391,21 +214,14 @@ class Condition:
         self.names = tuple(names)
         self.coeff = coeff
         self.bound = bound
-        # NP exponent per unit of coeff at b_T = bmax (None: no constant
-        # scale, the tanh_6 discriminants); read by the C^2 ramp only.
         self.scale = scale
-        # What a condition reading HELD lambdas only is checked against: the
-        # bare boundary (0, no margin), except the lambda_inf floors, whose
-        # floor is the minimum itself.
         self.held_bound = held_bound
-        # Interior: this is a tanh_6 discriminant (see reduce_interior).
         self.interior = interior
 
     def value(self, values, relu2):
         return self.coeff(values, relu2)
 
     def penalty(self, values, relu2, outer=None):
-        """``outer(bound - coeff)``; ``outer`` defaults to ``relu2``."""
         return (relu2 if outer is None else outer)(
             self.bound - self.value(values, relu2)
         )
@@ -415,9 +231,8 @@ class Condition:
 
 
 class Interior:
-    """A tanh_6 discriminant ``product - relu(-x)^2 >= 0``, ``product`` the
-    product of ``factors`` (``(names, fn)`` each), as :func:`reduce_interior`
-    needs it."""
+    """A discriminant ``product - relu(-x)^2 >= 0``, product = prod of
+    ``factors`` (``(names, fn)`` each)."""
 
     def __init__(self, tag, product_label, factors, x_label, x_names, x, x_scale):
         self.tag = tag
@@ -436,25 +251,16 @@ class Interior:
 
 
 def reduce_interior(cond, held, frozen=(), tfm=None):
-    """``cond``, or its exact equivalent when its product is constant.
+    """``cond``, or the equivalent row ``x >= -sqrt(product)`` when the product
+    is constant.
 
-    For ``product >= 0``, ``product - relu(-x)^2 >= 0`` is ``x >= -sqrt(product)``.
-    With the product constant (its lambdas held, or frozen by rabbit's
-    ``--freezeParameters``) the discriminant reaches the floated lambdas only
-    through relu(-x)^2, whose Jacobian is zero at any start with x >= 0, and
-    rabbit's constraint adapter drops it for the whole fit. So:
-
-    * a factor held at exactly 0, or every factor held: the static row
-      ``x >= -sqrt(product)`` (``x >= 0`` for product 0);
-    * otherwise, a constant factor frozen (its value is only known in the
-      fit): the same rows chosen at run time with ``tfm.where`` on the
-      frozen values, which stay fixed during a minimisation;
-    * otherwise ``cond`` unchanged (its product moves, so the row is live).
-
-    ``held``: ``{name: value}`` of the lambdas held out of the fit;
-    ``frozen``: names of fitted lambdas rabbit freezes; ``tfm``: the
-    TensorFlow module, needed only for the run-time case. A negative
-    constant product (the original row infeasible) keeps ``cond``.
+    With a constant product the discriminant depends on the floated lambdas
+    only through relu(-x)^2, whose gradient vanishes at a start with x >= 0, so
+    rabbit's constraint adapter would drop the row. ``held``: values of the
+    lambdas out of the fit; ``frozen``: fitted lambdas rabbit freezes, whose
+    values are known only in the fit, so the row is then chosen with
+    ``tfm.where`` (``tfm``: the TensorFlow module). A negative constant product
+    keeps ``cond``.
     """
     info = cond.interior
     if info is None:
@@ -480,8 +286,8 @@ def reduce_interior(cond, held, frozen=(), tfm=None):
             return cond
         b = -float(np.sqrt(p0))
         return Condition(
-            f"{info.x_label} >= -sqrt({info.product_label}) = {b:.6g} "
-            f"({info.tag}, {info.product_label} held at {p0:.6g})",
+            f"{info.x_label} >= {b:.6g} ({info.tag}, {info.product_label} "
+            f"held at {p0:.6g})",
             info.x_names,
             lambda v, r: info.x(v),
             b,
@@ -490,23 +296,16 @@ def reduce_interior(cond, held, frozen=(), tfm=None):
         )
     if not any(const(nm) and not known(nm) for nm, _ in info.factors):
         return cond
-    if tfm is None:
-        raise ValueError(
-            f"reduce_interior: '{cond.label}' has a factor frozen by rabbit, "
-            "so its form is chosen at run time and needs tfm (TensorFlow)."
-        )
     orig = cond.coeff
     if all(const(nm) for nm, _ in info.factors):
-        # x + sqrt(product) >= 0; product is constant, so no gradient path
+
         def coeff(v, r):
             p = tfm.stop_gradient(info.product(v))
             return tfm.where(
-                p >= 0.0,
-                info.x(v) + tfm.sqrt(tfm.maximum(p, 0.0)),
-                orig(v, r),
+                p >= 0.0, info.x(v) + tfm.sqrt(tfm.maximum(p, 0.0)), orig(v, r)
             )
 
-        how = f"x >= -sqrt({info.product_label}) at its frozen value"
+        how = f"x >= -sqrt({info.product_label}), frozen"
     else:
         cf = [fn for nm, fn in info.factors if const(nm)]
 
@@ -517,13 +316,7 @@ def reduce_interior(cond, held, frozen=(), tfm=None):
             return tfm.where(zero, info.x(v), orig(v, r))
 
         how = "x >= 0 if a frozen factor is 0"
-    return Condition(
-        f"{cond.label} [{how}]",
-        cond.names,
-        coeff,
-        cond.bound,
-        scale=None,
-    )
+    return Condition(f"{cond.label} [{how}]", cond.names, coeff, cond.bound)
 
 
 def damping_conditions(
@@ -536,29 +329,18 @@ def damping_conditions(
     bmax=NP_WALL_BMAX,
     lambda_inf_ref=1.0,
 ):
-    """Every damping condition for the two resolved forms; see the module docstring.
-
-    Each condition carries its ``scale``, the NP exponent per unit of its coeff
-    at b_T = ``bmax`` (CS: gamma_nu ~ -P(b^2); TMD: ln f^NP ~ -2 b^2 Q(b^2) in the
-    unsaturated limit; the cubic is divided by 3 lambda_inf^2 at
-    ``lambda_inf_ref``); ``scale=None`` for the tanh_6 interior discriminants.
-
-    The TMD conditions are emitted at Y = 0 and Y = ``ymax`` (the binding |Y|,
-    :func:`_binding_absY`), which covers either sign of delta_lambda2. ``margin``
-    is the bound of every condition except the lambda_inf floors (``floor``) and
-    the tanh_6 interior discriminants (0); callers validate it.
-    """
+    """Every damping condition of the two forms (see the module docstring)."""
     conds = []
     b2 = float(bmax) ** 2
 
-    # ---- CS side: P(u) = l2nu*u + l4nu*u^2 + l6nu*u^3 >= 0 for all u >= 0.
+    # ---- CS: P(u) = l2nu*u + l4nu*u^2 + l6nu*u^3 >= 0 for u >= 0
     conds.append(
         Condition(
             "lambda_inf_nu > 0 (CS saturation scale)",
             ("lambda_inf_nu",),
             lambda v, r: v["lambda_inf_nu"],
             floor,
-            scale=1.0,  # gamma_nu -> -lambda_inf_nu at large b
+            scale=1.0,
             held_bound=floor,
         )
     )
@@ -572,7 +354,7 @@ def damping_conditions(
                 scale=b2 * b2,
             )
         )
-    else:  # tanh_6 -- lambda6_nu exists only in this vocabulary
+    else:
         conds.append(
             Condition(
                 "lambda6_nu >= 0 (CS large-b leading)",
@@ -582,11 +364,7 @@ def damping_conditions(
                 scale=b2 * b2 * b2,
             )
         )
-        # Interior: lambda4_nu >= 0 OR lambda4_nu^2 <= 4*l2nu*l6nu. Self-gating
-        # -- relu2(-l4nu) is 0 for l4nu >= 0, so a positive l4nu never triggers
-        # this and there is no division by l6nu. No margin on a discriminant.
-        # With 4*l2nu*l6nu constant (held or frozen) the fit sees this row
-        # only through relu(-l4nu)^2: reduce_interior swaps in its equivalent.
+        # lambda4_nu >= 0 or lambda4_nu^2 <= 4*l2nu*l6nu
         conds.append(
             Condition(
                 "4*lambda2_nu*lambda6_nu - relu(-lambda4_nu)^2 >= 0 (CS interior)",
@@ -619,31 +397,31 @@ def damping_conditions(
             )
         )
 
-    # ---- TMD side: Q(u) = L2 + B*u + lambda6*u^2 >= 0 for all u >= 0, at the
-    # binding |Y|. Multiplied through by 3*lambda_inf^2 > 0 everywhere, so
-    # "cubic" below is 3*lambda_inf^2*B = 3*lambda_inf^2*lambda4 + L2^3 and
-    # every condition stays division-free.
+    # ---- TMD: Q(u) = L2 + B*u + lambda6*u^2 >= 0 for u >= 0, multiplied by
+    # 3*lambda_inf^2: cubic = 3*lambda_inf^2*lambda4 + L2^3
     conds.append(
         Condition(
             "lambda_inf > 0 (TMD saturation scale)",
             ("lambda_inf",),
             lambda v, r: v["lambda_inf"],
             floor,
-            scale=2.0 * float(bmax),  # ln f^NP -> -2 lambda_inf b at large b
+            scale=2.0 * float(bmax),
             held_bound=floor,
         )
     )
 
     def _l2Y(v, y_sq):
-        if not y_sq:  # Y = 0: no delta_lambda2 term (not in the row's names)
+        if not y_sq:
             return v["lambda2"]
         return v["lambda2"] + v["delta_lambda2"] * y_sq
 
     def _cubic(v, y_sq):
-        linf2 = v["lambda_inf"] * v["lambda_inf"]
-        return 3.0 * linf2 * v["lambda4"] + _l2Y(v, y_sq) ** 3
+        return (
+            3.0 * v["lambda_inf"] * v["lambda_inf"] * v["lambda4"] + _l2Y(v, y_sq) ** 3
+        )
 
-    if np_model == "tanh_6":  # Y-independent: once, not per |Y| endpoint
+    cubic_scale = 2.0 * b2 * b2 / (3.0 * float(lambda_inf_ref) ** 2)
+    if np_model == "tanh_6":
         conds.append(
             Condition(
                 "lambda6 >= 0 (TMD large-b leading)",
@@ -657,9 +435,7 @@ def damping_conditions(
     for y in (0.0, float(ymax)):
         y_sq = y * y
         tag = f"|Y|={y:g}"
-        # delta_lambda2 enters only as delta_lambda2*Y^2: at Y = 0 the rows do
-        # not depend on it, so it must not make them count as fitted.
-        dl2 = ("delta_lambda2",) if y_sq else ()
+        dl2 = ("delta_lambda2",) if y_sq else ()  # no delta_lambda2 term at Y = 0
         if smallb:
             conds.append(
                 Condition(
@@ -677,13 +453,11 @@ def damping_conditions(
                     ("lambda_inf", "lambda2", "lambda4") + dl2,
                     lambda v, r, y_sq=y_sq: _cubic(v, y_sq),
                     margin,
-                    scale=2.0 * b2 * b2 / (3.0 * float(lambda_inf_ref) ** 2),
+                    scale=cubic_scale,
                 )
             )
-        else:  # tanh_6
-            # Interior: B >= 0 OR B^2 <= 4*L2*lambda6. In cubic space:
-            # cubic >= 0 OR cubic^2 <= 36*lambda_inf^4*L2*lambda6. Self-gating
-            # and division-free, as on the CS side.
+        else:
+            # cubic >= 0 or cubic^2 <= 36*lambda_inf^4*L2*lambda6
             conds.append(
                 Condition(
                     f"36*lambda_inf^4*L2*lambda6 - relu(-cubic)^2 >= 0 at {tag} "
@@ -706,7 +480,7 @@ def damping_conditions(
                         "3*lambda_inf^2*lambda4 + L2^3",
                         ("lambda_inf", "lambda2", "lambda4") + dl2,
                         lambda v, y_sq=y_sq: _cubic(v, y_sq),
-                        2.0 * b2 * b2 / (3.0 * float(lambda_inf_ref) ** 2),
+                        cubic_scale,
                     ),
                 )
             )
@@ -714,33 +488,24 @@ def damping_conditions(
 
 
 def numpy_relu2(x):
-    """``relu(x)^2`` on numpy scalars -- the diagnostic / held-lambda evaluator."""
     return np.maximum(0.0, x) ** 2
 
 
 def resolve_wall_inputs(indata, ymax=None):
-    """Everything the wall needs that comes from the card, with no TF involved.
-
-    Returns a dict with the two resolved forms, the binding |Y| and where it
-    came from, the required lambda names, and per-lambda
-    ``(physical_spec, anchor)``.
-    """
+    """What the wall reads from the card: the two forms, the |Y| endpoint, the
+    lambda names, and the card's theta -> physical map and anchor per lambda."""
     entry = corr_config_from_meta(getattr(indata, "metadata", None) or {})
     if entry is None:
         raise ValueError(
-            "np_damping_wall: the card records no theory-correction config "
-            f"({CORR_CONFIG_META_KEY}), so neither the NP functional form nor "
-            "the lambda anchors are known -- and without the anchor the fitted "
-            "theta cannot be turned into a physical lambda at all. This is the "
-            "same refusal SCETlibADParamModel makes for the anchor; fix it the "
-            "same way (rerun the histmaker with a WRemnants that records it)."
+            f"np_damping_wall: the card records no theory-correction config "
+            f"({CORR_CONFIG_META_KEY})"
         )
     cfg = entry["config"]
     np_model, np_model_nu = forms_from_corr_config(cfg)
     if ymax is None:
         y, y_source = _binding_absY(indata)
     else:
-        y, y_source = float(ymax), {"ymax= (explicit override)": float(ymax)}
+        y, y_source = float(ymax), {"ymax=": float(ymax)}
     names = tuple(dict.fromkeys(_TMD_LAMBDAS[np_model] + _CS_LAMBDAS[np_model_nu]))
     return dict(
         corr_tag=entry.get("tag"),
@@ -758,95 +523,34 @@ def _make_mapping_class():
     from rabbit.mappings.mapping import BaseMapping
 
     class NPDampingMapping(BaseMapping):
-        """Carries the wall's options to the regularizer (no mapping of its own).
-
-        Options (``key=value``; see the module docstring): ``smallb=<0|1>``
-        (default 1), ``ymax=<float>`` (default: the card's gen |Y| reach),
-        ``margin=<float>`` (default 0, finite and >= 0), ``smooth=<c2|relu2>``
-        (omitted: C^2, relu^2 on the no-scale conditions; explicit c2: those
-        raise), ``delta=<float>`` (1e-3) and ``bmax=<float>`` (12.6), C^2 only.
-        """
+        """Carries the wall's options: smallb=<0|1>, ymax=<float>, margin=<float>."""
 
         def __init__(
-            self,
-            indata,
-            key,
-            smallb=True,
-            ymax=None,
-            margin=NP_DAMPING_MARGIN,
-            smooth=None,
-            delta=None,
-            bmax=None,
+            self, indata, key, smallb=True, ymax=None, margin=NP_DAMPING_MARGIN
         ):
             super().__init__(indata, key)
             self.indata = indata
             self.smallb = bool(smallb)
             self.ymax = None if ymax is None else float(ymax)
             self.margin = _parse_margin(margin)
-            # smooth=None means "not given": NP_WALL_SMOOTH, with relu^2 kept on
-            # no-scale conditions; an explicit smooth=c2 refuses them instead.
-            self.smooth_explicit = smooth is not None
-            self.smooth = _parse_smooth(NP_WALL_SMOOTH if smooth is None else smooth)
-            if self.smooth != "c2" and (delta is not None or bmax is not None):
-                raise ValueError(
-                    "NPDampingMapping: delta= and bmax= set the C^2 ramp, which "
-                    f"smooth={self.smooth} does not use; they would be ignored."
-                )
-            self.delta = (
-                NP_WALL_C2_DELTA if delta is None else _parse_positive(delta, "delta")
-            )
-            self.bmax = NP_WALL_BMAX if bmax is None else _parse_positive(bmax, "bmax")
 
         @classmethod
         def parse_args(cls, indata, *args):
-            smallb, ymax, margin = True, None, None
-            smooth, delta, bmax = None, None, None
+            kw = {}
             for a in args:
-                if "=" not in a:
-                    raise ValueError(
-                        f"NPDampingMapping: args are 'smallb=<0|1>', "
-                        f"'ymax=<float>', 'margin=<float>', 'smooth=<relu2|c2>', "
-                        f"'delta=<float>' and 'bmax=<float>', got '{a}'"
-                    )
-                k, v = a.split("=", 1)
+                k, sep, v = a.partition("=")
                 k = k.strip()
-                if k == "smallb":
-                    smallb = v.strip().lower() not in ("0", "false", "no", "off")
-                elif k == "ymax":
-                    ymax = float(v)
-                elif k == "margin":
-                    margin = _parse_margin(v)
-                elif k == "smooth":
-                    smooth = _parse_smooth(v)
-                elif k == "delta":
-                    delta = _parse_positive(v, "delta")
-                elif k == "bmax":
-                    bmax = _parse_positive(v, "bmax")
-                else:
+                if not sep or k not in ("smallb", "ymax", "margin"):
                     raise ValueError(
-                        f"NPDampingMapping: unknown key '{k}'; only 'smallb', "
-                        "'ymax', 'margin', 'smooth', 'delta' and 'bmax' are "
-                        "supported (the lambda_inf floor is a fixed module "
-                        "constant)."
+                        f"NPDampingMapping: expected smallb=, ymax=, margin=; got {a!r}"
                     )
-            key = (
-                f"{cls.__name__} smallb={int(smallb)}"
-                + (f" ymax={ymax:g}" if ymax is not None else "")
-                + (f" margin={margin:g}" if margin is not None else "")
-                + (f" smooth={smooth}" if smooth is not None else "")
-                + (f" delta={delta:g}" if delta is not None else "")
-                + (f" bmax={bmax:g}" if bmax is not None else "")
-            )
-            return cls(
-                indata,
-                key,
-                smallb=smallb,
-                ymax=ymax,
-                margin=NP_DAMPING_MARGIN if margin is None else margin,
-                smooth=smooth,
-                delta=delta,
-                bmax=bmax,
-            )
+                if k == "smallb":
+                    kw[k] = v.strip().lower() not in ("0", "false", "no", "off")
+                elif k == "ymax":
+                    kw[k] = float(v)
+                else:
+                    kw[k] = _parse_margin(v)
+            return cls(indata, " ".join([cls.__name__, *args]), **kw)
 
     return NPDampingMapping
 
@@ -855,32 +559,24 @@ def _make_regularizer_class():
     import tensorflow as tf
 
     from rabbit.regularization.regularizer import Regularizer
+    from wremnants.postprocessing.scetlib_ad.param_model import (
+        find_fitter,
+        resolve_scetlib_model,
+        submodel_vector,
+    )
 
     class NPDampingWall(Regularizer):
-        """Penalty enforcing NP damping on the physical lambdas (module docstring)."""
+        """The damping conditions as a penalty (module docstring)."""
 
-        # a penalty on the parameters alone: rabbit need not build the yields
         needs_observables = False
+        # without a fitter on the call stack: the param model to read
+        param_model_override = None
 
         def __init__(self, mapping, dtype):
             super().__init__(mapping, dtype)
             self.dtype = dtype
-            self.mapping = mapping
             self.indata = mapping.indata
-            self.enforce_small_b = bool(getattr(mapping, "smallb", True))
             self.margin = _parse_margin(getattr(mapping, "margin", NP_DAMPING_MARGIN))
-            self.floor = LAMBDA_INF_FLOOR
-            raw_smooth = getattr(mapping, "smooth", None)
-            # a mapping with no smooth attribute at all is the default
-            self.smooth_explicit = bool(
-                getattr(mapping, "smooth_explicit", raw_smooth is not None)
-            )
-            self.smooth = _parse_smooth(
-                NP_WALL_SMOOTH if raw_smooth is None else raw_smooth
-            )
-            self.delta = float(getattr(mapping, "delta", NP_WALL_C2_DELTA))
-            self.bmax = float(getattr(mapping, "bmax", NP_WALL_BMAX))
-
             self.inputs = resolve_wall_inputs(
                 self.indata, ymax=getattr(mapping, "ymax", None)
             )
@@ -889,177 +585,74 @@ def _make_regularizer_class():
                 self.inputs["np_model"],
                 self.inputs["np_model_nu"],
                 self.inputs["ymax"],
-                smallb=self.enforce_small_b,
+                smallb=bool(getattr(mapping, "smallb", True)),
                 margin=self.margin,
-                floor=self.floor,
-                bmax=self.bmax,
                 lambda_inf_ref=1.0 if linf_ref is None else float(linf_ref),
             )
-            print(
-                "[NPDampingWall] forms from the theory correction "
-                f"{self.inputs['corr_tag']!r}: np_model="
-                f"{self.inputs['np_model']}, np_model_nu="
-                f"{self.inputs['np_model_nu']}. Binding |Y| = "
-                f"{self.inputs['ymax']:g} from {self.inputs['ymax_source']}. "
-                f"smallb={int(self.enforce_small_b)}, "
-                f"margin={self.margin:g}, lambda_inf floor={self.floor:g}, "
-                f"smooth={self.smooth}"
-                + ("" if self.smooth_explicit else " (default)")
-                + (
-                    f" (delta={self.delta:g} in the NP exponent at "
-                    f"b_T={self.bmax:g} GeV^-1)"
-                    if self.smooth == "c2"
-                    else ""
-                )
-                + f". {len(self.conditions)} condition(s).",
-                flush=True,
-            )
-            # The card's theta -> physical, for reference only: the wall
-            # evaluates the model's (set_expectations).
-            print(
-                "[NPDampingWall] card theta -> physical (reference; the wall "
-                "evaluates the SCETlibADParamModel's vector): "
-                + ", ".join(
-                    f"{n} = "
-                    + (
-                        "theta"
-                        if self.inputs["specs"][n][0] is None
-                        else (
-                            f"{self.inputs['specs'][n][1][0]:g} + "
-                            f"{self.inputs['specs'][n][1][1]:g}*theta"
-                            if self.inputs["specs"][n][0] == "quad"
-                            else str(self.inputs["specs"][n])
-                        )
-                    )
-                    for n in self.inputs["names"]
-                ),
-                flush=True,
-            )
-
-            # Positions are resolved by name in set_expectations on every arm:
-            # the saturated GoF path wraps the model in a CompositeParamModel,
-            # which reorders and resizes x.
-            self._idx = {}
-            self._held = {}
-            self._slot = {}
-            self._frozen = set()
-            self._model = None
-            self._model_pos = []
-            self._active = []
-
-            self._cast = lambda v: tf.constant(float(v), dtype=self.dtype)
+            self._idx, self._held, self._slot, self._frozen = {}, {}, {}, set()
+            self._active, self._outer = [], []
             self._relu2_tf = lambda x: tf.square(
-                tf.maximum(tf.constant(0.0, dtype=self.dtype), x)
+                tf.maximum(tf.constant(0.0, self.dtype), x)
             )
-            # per-active-condition C^2 ramps, set in set_expectations (None: relu2)
-            self._outer = []
-
-        def _c2_outer(self, cond):
-            """``(d, ramp)`` for one condition, d in raw units; raises if no scale.
-
-            Only reached for a no-scale condition with an explicit smooth=c2.
-            """
-            if cond.scale is None:
-                raise NotImplementedError(
-                    f"NPDampingWall smooth=c2: the condition '{cond.label}' has "
-                    "no constant physical scale (a tanh_6 interior "
-                    "discriminant), so its ramp width cannot be set in physical "
-                    "units. Omit smooth= to keep relu^2 on such conditions and "
-                    "C^2 on the rest, or use smooth=relu2 for the whole wall."
-                )
-            d = float(self.delta / cond.scale)
-            return d, lambda x: c2_ramp(x, d, maximum=tf.maximum, where=tf.where)
+            print(
+                f"[NPDampingWall] np_model={self.inputs['np_model']}, "
+                f"np_model_nu={self.inputs['np_model_nu']} (card "
+                f"{self.inputs['corr_tag']!r}), |Y| endpoint "
+                f"{self.inputs['ymax']:g} from {self.inputs['ymax_source']}, "
+                f"margin={self.margin:g}",
+                flush=True,
+            )
 
         def set_expectations(self, initial_params, initial_observables, parms=None):
-            names = np.asarray(parms).astype(str) if parms is not None else None
-            if names is None:
+            if parms is None:
+                raise ValueError("NPDampingWall: needs the fit's parameter names")
+            names = np.asarray(parms).astype(str)
+            fitter = find_fitter()
+            pm = fitter.param_model if fitter is not None else self.param_model_override
+            if pm is None:
                 raise ValueError(
-                    "NPDampingWall needs the fit's parameter NAMES to resolve "
-                    "the lambdas (rabbit passes parms= to set_expectations). "
-                    "Positional indexing is deliberately not used: the fitted "
-                    "block is [POI | POU] in the model's own order and the "
-                    "saturated path concatenates a second model's parameters "
-                    "into it."
+                    "NPDampingWall: no rabbit Fitter on the call stack and no "
+                    "param_model_override"
                 )
-            index = {n: i for i, n in enumerate(names)}
-            # The lambdas SCETlib is evaluated at come from the model's own
-            # vector: fitted ones through its theta -> physical map, held ones
-            # at the value it pins (anchor, xparam_default, anchor_override).
-            model = registered_param_model(self.indata, names)
-            model_names = _param_names(model)
-            slots = {n: i for i, n in enumerate(model.rabbit_names)}
+            self._sub, self._k = resolve_scetlib_model(pm)
+            self._pm, self._npm = pm, int(pm.nparams)
+            sub_names = [
+                p.decode() if isinstance(p, bytes) else str(p) for p in self._sub.params
+            ]
+            pos = np.asarray(
+                self._sub_vector(tf.range(len(names), dtype=tf.float64))
+            ).astype(int)
+            if list(names[pos]) != sub_names:
+                raise ValueError(
+                    "NPDampingWall: the SCETlib model's parameters are not where "
+                    "the fit's layout puts them"
+                )
+            slots = {n: i for i, n in enumerate(self._sub.rabbit_names)}
             missing = [n for n in self.inputs["names"] if n not in slots]
             if missing:
                 raise ValueError(
-                    f"NPDampingWall: {missing} are required by the fit's NP "
-                    f"forms (np_model={self.inputs['np_model']!r}, "
-                    f"np_model_nu={self.inputs['np_model_nu']!r}) but are not "
-                    "parameters of the SCETlibADParamModel, so the wall has no "
-                    "value SCETlib is evaluated at for them."
+                    f"NPDampingWall: {missing} are not parameters of the SCETlib model"
                 )
-            stray = [
-                n for n in self.inputs["names"] if n in index and n not in model_names
-            ]
-            if stray:
-                raise ValueError(
-                    f"NPDampingWall: {stray} are fit parameters but not the "
-                    "SCETlibADParamModel's, so they are not the lambdas SCETlib "
-                    "is evaluated at."
-                )
-            self._model = model
-            self._model_pos = [index[n] for n in model_names]
-            full0 = model.scetlib_full_vector_tf(
-                tf.zeros([len(model_names)], dtype=tf.float64)
+            full0 = self._sub.scetlib_full_vector_tf(
+                tf.zeros([len(sub_names)], dtype=tf.float64)
             ).numpy()
             self._idx, self._held, self._slot = {}, {}, {}
             for n in self.inputs["names"]:
-                if n in model_names:
-                    self._idx[n] = index[n]
+                if n in sub_names:
+                    self._idx[n] = int(pos[sub_names.index(n)])
                     self._slot[n] = slots[n]
                 else:
-                    # Not fitted (the normal case for lambda_inf,
-                    # lambda_inf_nu: params.DEFAULT_FROZEN).
                     self._held[n] = float(full0[slots[n]])
-            off_card = {
-                n: (self.inputs["anchors"][n], v)
-                for n, v in self._held.items()
-                if self.inputs["anchors"][n] is None or v != self.inputs["anchors"][n]
-            }
-            if off_card:
-                print(
-                    "[NPDampingWall] held lambdas the model pins OFF the "
-                    "correction's anchor, (card, model): "
-                    + ", ".join(f"{n} {a!r} -> {v:g}" for n, (a, v) in off_card.items())
-                    + ". The wall uses the model's.",
-                    flush=True,
-                )
+            frozen_pos = getattr(fitter, "frozen_indices", ())
+            frozen_names = set(names[np.asarray(frozen_pos, dtype=int)])
+            self._frozen = {n for n in self._idx if n in frozen_names}
 
-            # Fitted lambdas rabbit freezes (--freezeParameters, which rabbit
-            # hands the param model with the rest of its options; matched with
-            # rabbit's own matcher). Freezes rabbit applies later, inside a
-            # scan, impacts or limits, are not seen.
-            freeze = list(getattr(model, "rabbit_freeze_parameters", None) or [])
-            self._frozen = set()
-            if freeze:
-                from rabbit.common import match_regexp_params
-
-                self._frozen = {
-                    str(n) for n in match_regexp_params(freeze, list(names))
-                } & set(self._idx)
-            # A tanh_6 discriminant with a constant product becomes its exact
-            # equivalent row (reduce_interior).
             conditions = [
                 reduce_interior(c, self._held, self._frozen, tf)
                 for c in self.conditions
             ]
-
-            # A condition reading only held lambdas is a constant: check it once
-            # against the bare condition (held_bound: no margin, so a lambda
-            # frozen exactly on the boundary, e.g. lambda4_nu = 0, passes; the
-            # lambda_inf floors keep theirs) and drop it, so it does not offset
-            # the loss.
-            self._active = []
-            dropped = []
+            # conditions on held lambdas only are constants: check and drop
+            self._active, dropped = [], []
             for cond in conditions:
                 if any(n in self._idx for n in cond.names):
                     self._active.append(cond)
@@ -1068,81 +661,39 @@ def _make_regularizer_class():
                 if val < cond.held_bound:
                     at = {n: self._held[n] for n in cond.names}
                     raise ValueError(
-                        f"NPDampingWall: the condition '{cond.label}' depends "
-                        f"only on lambdas HELD out of the fit ({at}) and is "
-                        f"VIOLATED there ({val:.6g} < {cond.held_bound:g}). No "
-                        "fit can repair it, so the walled fit would minimise a "
-                        "constant-offset loss around an unphysical NP function. "
-                        "Fix the held values (the model's: the theory "
-                        "correction's runcard, or an xparam_default / "
-                        "anchor_override shift) or float the parameter."
+                        f"NPDampingWall: '{cond.label}' is violated by lambdas held "
+                        f"out of the fit {at} ({val:.6g} < {cond.held_bound:g})"
                     )
-                dropped.append((cond.label, val))
-            self._outer = [None] * len(self._active)
-            if self.smooth == "c2":
-                lines = []
-                kept_relu2 = []
-                for i, cond in enumerate(self._active):
-                    if cond.scale is None and not self.smooth_explicit:
-                        # no physical ramp width: keeps relu^2 (outer None)
-                        kept_relu2.append(cond.label)
-                        continue
-                    d, fn = self._c2_outer(cond)
-                    self._outer[i] = fn
-                    lines.append(
-                        f"{cond.label}: scale {cond.scale:.4g} per unit, ramp "
-                        f"width {d:.3g} raw, extra overshoot <= d/2 = {d / 2:.3g} "
-                        f"raw = {self.delta / 2:g} in the exponent at b_max"
-                    )
-                n_c2 = len(self._active) - len(kept_relu2)
-                print(
-                    f"[NPDampingWall] INFO smooth=c2"
-                    f"{'' if self.smooth_explicit else ' (default)'}: C^2 ramp on "
-                    f"{n_c2} of {len(self._active)} active condition(s); relu^2 on "
-                    + (
-                        f"{len(kept_relu2)} with no constant scale: "
-                        + "; ".join(kept_relu2)
-                        if kept_relu2
-                        else "none"
-                    )
-                    + ".",
-                    flush=True,
-                )
-                if lines:
-                    print(
-                        "[NPDampingWall] C^2 ramp per condition:\n  "
-                        + "\n  ".join(lines),
-                        flush=True,
+                dropped.append(cond.label)
+
+            self._outer = []
+            for cond in self._active:
+                if cond.scale is None:
+                    self._outer.append(None)
+                else:
+                    d = float(NP_WALL_C2_DELTA / cond.scale)
+                    self._outer.append(
+                        lambda x, d=d: c2_ramp(x, d, maximum=tf.maximum, where=tf.where)
                     )
             print(
-                f"[NPDampingWall] armed on {len(self._active)} of "
-                f"{len(self.conditions)} condition(s) at margin="
-                f"{self.margin:g}; fitted lambdas "
+                f"[NPDampingWall] {len(self._active)} active condition(s); fitted "
                 f"{sorted(self._idx)}"
-                + (
-                    f" (frozen by rabbit: {sorted(self._frozen)})"
-                    if self._frozen
-                    else ""
-                )
-                + f", held at the model's values {self._held}."
-                + (
-                    "\n[NPDampingWall] dropped as constant (held lambdas only, "
-                    "condition satisfied): "
-                    + "; ".join(f"{lab} = {val:.6g}" for lab, val in dropped)
-                    if dropped
-                    else ""
-                ),
+                + (f", frozen {sorted(self._frozen)}" if self._frozen else "")
+                + f"; held {self._held}; dropped (held, satisfied) {dropped}",
                 flush=True,
             )
 
+        def _sub_vector(self, params):
+            if self._k is None:
+                return params[: self._npm]
+            return submodel_vector(self._pm, self._k, params[: self._npm])
+
         def _physical(self, params):
-            """``{name: physical lambda}`` from the fitter's x, as TF tensors:
-            the entries of the model's SCETlib vector at that x."""
-            values = {n: self._cast(v) for n, v in self._held.items()}
+            values = {
+                n: tf.constant(v, dtype=self.dtype) for n, v in self._held.items()
+            }
             if self._idx:
-                # slices, not a gather: dense gradients
-                native = tf.stack([params[i] for i in self._model_pos])
-                full = self._model.scetlib_full_vector_tf(native)
+                full = self._sub.scetlib_full_vector_tf(self._sub_vector(params))
                 for n, slot in self._slot.items():
                     values[n] = tf.cast(full[slot], self.dtype)
             return values
@@ -1151,10 +702,6 @@ def _make_regularizer_class():
             if not self._active:
                 return tf.zeros([], dtype=self.dtype)
             values = self._physical(params)
-            if self.smooth != "c2":
-                return tf.add_n(
-                    [c.penalty(values, self._relu2_tf) for c in self._active]
-                )
             return tf.add_n(
                 [
                     c.penalty(values, self._relu2_tf, outer=fn)
@@ -1162,26 +709,14 @@ def _make_regularizer_class():
                 ]
             )
 
-        def constraint_spec(self, params, observables):
-            """The active conditions as ``(values, bounds)``, ``values >= bounds``.
-
-            Not called by rabbit; :class:`NPDomainConstraints` builds its rows
-            from it. The feasible set is exactly where the penalty is zero.
-            """
-            if not self._active:
-                raise ValueError(
-                    "NPDampingWall.constraint_spec: no active condition (not "
-                    "armed yet, or every condition reads held lambdas only)"
-                )
+        def constraint_values(self, params):
             values = self._physical(params)
-            vals = tf.stack(
+            return tf.stack(
                 [
                     tf.cast(c.value(values, self._relu2_tf), self.dtype)
                     for c in self._active
                 ]
             )
-            lbs = tf.constant([float(c.bound) for c in self._active], dtype=self.dtype)
-            return vals, lbs
 
     return NPDampingWall
 
@@ -1192,26 +727,11 @@ def _make_constraints_class():
     from rabbit.constraints.constraints import Constraints
 
     class NPDomainConstraints(Constraints):
-        """The physical-NP region as hard constraints, for rabbit's trust-constr.
-
-        ``--minimizerMethod trust-constr --constraints <module>.NPDomainConstraints
-        [smallb=<0|1>] [ymax=<float>] [margin=<float>]``. The same conditions as
-        NPDampingWall (one is built and armed underneath and its
-        ``constraint_spec`` supplies the rows). Use it instead of
-        ``-r NPDampingWall``; the penalty-shape options (smooth, delta, bmax) are
-        refused.
-        """
+        """The damping conditions as hard constraints for trust-constr; same
+        options as NPDampingMapping."""
 
         def __init__(self, indata, *args, **kwargs):
             super().__init__(indata)
-            for a in args:
-                key = a.split("=", 1)[0].strip()
-                if key in ("smooth", "delta", "bmax"):
-                    raise ValueError(
-                        f"NPDomainConstraints: '{key}=' shapes the wall's PENALTY, "
-                        "which hard constraints do not have; only smallb=, ymax= "
-                        "and margin= apply."
-                    )
             mapping = _lazy_class("NPDampingMapping").parse_args(indata, *args)
             self._wall = _lazy_class("NPDampingWall")(mapping, indata.dtype)
 
@@ -1223,39 +743,31 @@ def _make_constraints_class():
             self.upper = np.full(len(active), np.inf)
 
         def parameter_indices(self):
-            # the fitted lambdas the conditions read (held ones are constants)
             return sorted(self._wall._idx.values())
 
         def values(self, x):
             if not self._wall._active:
-                # every condition reads held lambdas only: nothing to constrain
                 return tf.zeros([0], dtype=x.dtype)
-            return self._wall.constraint_spec(x, None)[0]
+            return self._wall.constraint_values(x)
 
     return NPDomainConstraints
 
 
 def _lazy_class(name):
-    """A lazily built class of this module, built once and cached."""
     cls = globals().get(name)
     return cls if cls is not None else __getattr__(name)
 
 
-# PEP-562 lazy class resolution: rabbit's loader does
-#     module = importlib.import_module(...); cls = getattr(module, class_name)
-# so the classes are synthesised on first attribute access, keeping the module
-# importable without rabbit / TF.
+# the rabbit-facing classes are built on first access, so that this module
+# imports without rabbit or TF
 def __getattr__(name):
-    if name == "NPDampingMapping":
-        cls = _make_mapping_class()
-        globals()["NPDampingMapping"] = cls
-        return cls
-    if name == "NPDampingWall":
-        cls = _make_regularizer_class()
-        globals()["NPDampingWall"] = cls
-        return cls
-    if name == "NPDomainConstraints":
-        cls = _make_constraints_class()
-        globals()["NPDomainConstraints"] = cls
-        return cls
-    raise AttributeError(name)
+    factories = {
+        "NPDampingMapping": _make_mapping_class,
+        "NPDampingWall": _make_regularizer_class,
+        "NPDomainConstraints": _make_constraints_class,
+    }
+    if name not in factories:
+        raise AttributeError(name)
+    cls = factories[name]()
+    globals()[name] = cls
+    return cls
