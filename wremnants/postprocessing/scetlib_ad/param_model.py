@@ -363,6 +363,9 @@ class SCETlibADParamModel(ParamModel):
         self._setup_priors(priors, prior_sigmas)
         # np_damping_wall reads the physical lambdas from this model's
         # scetlib_full_vector_tf; it finds the model through the fit's indata.
+        # rabbit hands every model its options; the wall needs which
+        # parameters --freezeParameters freezes.
+        self.rabbit_freeze_parameters = list(kwargs.get("freezeParameters") or [])
         register_param_model(indata, self)
 
         print(

@@ -18,13 +18,15 @@ non-negative on u >= 0 (both forms are evaluated at the raw b_T in SCETlib):
        P(u) = lambda2_nu*u + lambda4_nu*u^2 + lambda6_nu*u^3     (tanh_2: no u^3)
        lambda_inf_nu > 0, lambda2_nu >= 0, leading coefficient >= 0, and for
        tanh_6 the interior 4*lambda2_nu*lambda6_nu - relu(-lambda4_nu)^2 >= 0
-       (lambda4_nu >= 0 when lambda2_nu or lambda6_nu is held at 0)
+       (lambda4_nu >= -sqrt(4*lambda2_nu*lambda6_nu) when that product is held
+       or frozen, see reduce_interior)
   TMD  f^NP = exp(-2*lambda_inf*b*tanh(a)),  a*lambda_inf = b*Q(u),
        Q(u) = L2 + B*u + lambda6*u^2,  L2 = lambda2 + delta_lambda2*Y^2,
        B = lambda4 + L2^3/(3*lambda_inf^2)  (the arctanh term of np_effective)
        lambda_inf > 0 (both floors >= 1e-3, held or fitted), L2 >= 0, tanh_2: cubic = 3*lambda_inf^2*lambda4 + L2^3 >= 0,
        tanh_6: lambda6 >= 0 and 36*lambda_inf^4*L2*lambda6 - relu(-cubic)^2 >= 0,
-       each at Y = 0 and Y = ymax (L2 is monotonic in Y^2).
+       each at Y = 0 and Y = ymax (L2 is monotonic in Y^2); the interior as
+       cubic >= -sqrt(36*lambda_inf^4*L2*lambda6) when that product is constant.
 
 Each condition is ``coeff >= bound`` with penalty P(bound - coeff), times
 exp(2*tau) from ``--regularizationStrength tau``. P is by default (``smooth=c2``)
@@ -383,7 +385,7 @@ class Condition:
         bound,
         scale=None,
         held_bound=0.0,
-        if_held_zero=None,
+        interior=None,
     ):
         self.label = label
         self.names = tuple(names)
@@ -396,11 +398,8 @@ class Condition:
         # bare boundary (0, no margin), except the lambda_inf floors, whose
         # floor is the minimum itself.
         self.held_bound = held_bound
-        # (names, Condition): the equivalent condition to use instead when any
-        # of these lambdas is held at exactly 0 (a tanh_6 discriminant whose
-        # product term vanishes identically, so its own Jacobian is zero at a
-        # start inside the region).
-        self.if_held_zero = if_held_zero
+        # Interior: this is a tanh_6 discriminant (see reduce_interior).
+        self.interior = interior
 
     def value(self, values, relu2):
         return self.coeff(values, relu2)
@@ -413,6 +412,118 @@ class Condition:
 
     def __repr__(self):
         return f"Condition({self.label!r} >= {self.bound:g})"
+
+
+class Interior:
+    """A tanh_6 discriminant ``product - relu(-x)^2 >= 0``, ``product`` the
+    product of ``factors`` (``(names, fn)`` each), as :func:`reduce_interior`
+    needs it."""
+
+    def __init__(self, tag, product_label, factors, x_label, x_names, x, x_scale):
+        self.tag = tag
+        self.product_label = product_label
+        self.factors = tuple(factors)
+        self.x_label = x_label
+        self.x_names = tuple(x_names)
+        self.x = x
+        self.x_scale = x_scale
+
+    def product(self, v):
+        out = 1.0
+        for _, fn in self.factors:
+            out = out * fn(v)
+        return out
+
+
+def reduce_interior(cond, held, frozen=(), tfm=None):
+    """``cond``, or its exact equivalent when its product is constant.
+
+    For ``product >= 0``, ``product - relu(-x)^2 >= 0`` is ``x >= -sqrt(product)``.
+    With the product constant (its lambdas held, or frozen by rabbit's
+    ``--freezeParameters``) the discriminant reaches the floated lambdas only
+    through relu(-x)^2, whose Jacobian is zero at any start with x >= 0, and
+    rabbit's constraint adapter drops it for the whole fit. So:
+
+    * a factor held at exactly 0, or every factor held: the static row
+      ``x >= -sqrt(product)`` (``x >= 0`` for product 0);
+    * otherwise, a constant factor frozen (its value is only known in the
+      fit): the same rows chosen at run time with ``tfm.where`` on the
+      frozen values, which stay fixed during a minimisation;
+    * otherwise ``cond`` unchanged (its product moves, so the row is live).
+
+    ``held``: ``{name: value}`` of the lambdas held out of the fit;
+    ``frozen``: names of fitted lambdas rabbit freezes; ``tfm``: the
+    TensorFlow module, needed only for the run-time case. A negative
+    constant product (the original row infeasible) keeps ``cond``.
+    """
+    info = cond.interior
+    if info is None:
+        return cond
+
+    def known(names):
+        return all(n in held for n in names)
+
+    def const(names):
+        return all(n in held or n in frozen for n in names)
+
+    if any(known(nm) and float(fn(held)) == 0.0 for nm, fn in info.factors):
+        return Condition(
+            f"{info.x_label} >= 0 ({info.tag}, {info.product_label} held at 0)",
+            info.x_names,
+            lambda v, r: info.x(v),
+            0.0,
+            scale=info.x_scale,
+        )
+    if all(known(nm) for nm, _ in info.factors):
+        p0 = float(info.product(held))
+        if p0 < 0.0:
+            return cond
+        b = -float(np.sqrt(p0))
+        return Condition(
+            f"{info.x_label} >= -sqrt({info.product_label}) = {b:.6g} "
+            f"({info.tag}, {info.product_label} held at {p0:.6g})",
+            info.x_names,
+            lambda v, r: info.x(v),
+            b,
+            scale=info.x_scale,
+            held_bound=b,
+        )
+    if not any(const(nm) and not known(nm) for nm, _ in info.factors):
+        return cond
+    if tfm is None:
+        raise ValueError(
+            f"reduce_interior: '{cond.label}' has a factor frozen by rabbit, "
+            "so its form is chosen at run time and needs tfm (TensorFlow)."
+        )
+    orig = cond.coeff
+    if all(const(nm) for nm, _ in info.factors):
+        # x + sqrt(product) >= 0; product is constant, so no gradient path
+        def coeff(v, r):
+            p = tfm.stop_gradient(info.product(v))
+            return tfm.where(
+                p >= 0.0,
+                info.x(v) + tfm.sqrt(tfm.maximum(p, 0.0)),
+                orig(v, r),
+            )
+
+        how = f"x >= -sqrt({info.product_label}) at its frozen value"
+    else:
+        cf = [fn for nm, fn in info.factors if const(nm)]
+
+        def coeff(v, r):
+            zero = tfm.reduce_any(
+                tfm.stack([tfm.equal(tfm.stop_gradient(fn(v)), 0.0) for fn in cf])
+            )
+            return tfm.where(zero, info.x(v), orig(v, r))
+
+        how = "x >= 0 if a frozen factor is 0"
+    return Condition(
+        f"{cond.label} [{how}]",
+        cond.names,
+        coeff,
+        cond.bound,
+        scale=None,
+    )
 
 
 def damping_conditions(
@@ -474,9 +585,8 @@ def damping_conditions(
         # Interior: lambda4_nu >= 0 OR lambda4_nu^2 <= 4*l2nu*l6nu. Self-gating
         # -- relu2(-l4nu) is 0 for l4nu >= 0, so a positive l4nu never triggers
         # this and there is no division by l6nu. No margin on a discriminant.
-        # With lambda2_nu or lambda6_nu held at 0 it is -relu(-l4nu)^2 >= 0,
-        # i.e. lambda4_nu >= 0, but with a zero Jacobian at any l4nu >= 0
-        # start, so rabbit's constraint adapter would drop it: use that form.
+        # With 4*l2nu*l6nu constant (held or frozen) the fit sees this row
+        # only through relu(-l4nu)^2: reduce_interior swaps in its equivalent.
         conds.append(
             Condition(
                 "4*lambda2_nu*lambda6_nu - relu(-lambda4_nu)^2 >= 0 (CS interior)",
@@ -484,16 +594,17 @@ def damping_conditions(
                 lambda v, r: 4.0 * v["lambda2_nu"] * v["lambda6_nu"]
                 - r(-v["lambda4_nu"]),
                 0.0,
-                if_held_zero=(
-                    ("lambda2_nu", "lambda6_nu"),
-                    Condition(
-                        "lambda4_nu >= 0 (CS interior, 4*lambda2_nu*lambda6_nu "
-                        "held at 0)",
-                        ("lambda4_nu",),
-                        lambda v, r: v["lambda4_nu"],
-                        0.0,
-                        scale=b2 * b2,
+                interior=Interior(
+                    "CS interior",
+                    "4*lambda2_nu*lambda6_nu",
+                    (
+                        (("lambda2_nu",), lambda v: 4.0 * v["lambda2_nu"]),
+                        (("lambda6_nu",), lambda v: v["lambda6_nu"]),
                     ),
+                    "lambda4_nu",
+                    ("lambda4_nu",),
+                    lambda v: v["lambda4_nu"],
+                    b2 * b2,
                 ),
             )
         )
@@ -584,6 +695,19 @@ def damping_conditions(
                     * v["lambda6"]
                     - r(-_cubic(v, y_sq)),
                     0.0,
+                    interior=Interior(
+                        f"TMD interior at {tag}",
+                        "36*lambda_inf^4*L2*lambda6",
+                        (
+                            (("lambda_inf",), lambda v: 36.0 * v["lambda_inf"] ** 4),
+                            (("lambda2",) + dl2, lambda v, y_sq=y_sq: _l2Y(v, y_sq)),
+                            (("lambda6",), lambda v: v["lambda6"]),
+                        ),
+                        "3*lambda_inf^2*lambda4 + L2^3",
+                        ("lambda_inf", "lambda2", "lambda4") + dl2,
+                        lambda v, y_sq=y_sq: _cubic(v, y_sq),
+                        2.0 * b2 * b2 / (3.0 * float(lambda_inf_ref) ** 2),
+                    ),
                 )
             )
     return conds
@@ -818,6 +942,7 @@ def _make_regularizer_class():
             self._idx = {}
             self._held = {}
             self._slot = {}
+            self._frozen = set()
             self._model = None
             self._model_pos = []
             self._active = []
@@ -909,15 +1034,24 @@ def _make_regularizer_class():
                     flush=True,
                 )
 
-            # A tanh_6 discriminant whose product term is held at exactly 0
-            # becomes its equivalent sign condition (Condition.if_held_zero).
-            conditions = []
-            for cond in self.conditions:
-                if cond.if_held_zero is not None and any(
-                    self._held.get(n) == 0.0 for n in cond.if_held_zero[0]
-                ):
-                    cond = cond.if_held_zero[1]
-                conditions.append(cond)
+            # Fitted lambdas rabbit freezes (--freezeParameters, which rabbit
+            # hands the param model with the rest of its options; matched with
+            # rabbit's own matcher). Freezes rabbit applies later, inside a
+            # scan, impacts or limits, are not seen.
+            freeze = list(getattr(model, "rabbit_freeze_parameters", None) or [])
+            self._frozen = set()
+            if freeze:
+                from rabbit.common import match_regexp_params
+
+                self._frozen = {
+                    str(n) for n in match_regexp_params(freeze, list(names))
+                } & set(self._idx)
+            # A tanh_6 discriminant with a constant product becomes its exact
+            # equivalent row (reduce_interior).
+            conditions = [
+                reduce_interior(c, self._held, self._frozen, tf)
+                for c in self.conditions
+            ]
 
             # A condition reading only held lambdas is a constant: check it once
             # against the bare condition (held_bound: no margin, so a lambda
@@ -984,8 +1118,13 @@ def _make_regularizer_class():
                 f"[NPDampingWall] armed on {len(self._active)} of "
                 f"{len(self.conditions)} condition(s) at margin="
                 f"{self.margin:g}; fitted lambdas "
-                f"{sorted(self._idx)}, held at the model's values "
-                f"{self._held}."
+                f"{sorted(self._idx)}"
+                + (
+                    f" (frozen by rabbit: {sorted(self._frozen)})"
+                    if self._frozen
+                    else ""
+                )
+                + f", held at the model's values {self._held}."
                 + (
                     "\n[NPDampingWall] dropped as constant (held lambdas only, "
                     "condition satisfied): "

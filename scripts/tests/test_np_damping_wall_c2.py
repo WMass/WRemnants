@@ -87,7 +87,9 @@ def fake_indata(np_model="tanh_2", np_model_nu="tanh_2", **card):
     )
 
 
-def stub_model(indata, fit_params, xparam_default=None, anchor_override=None):
+def stub_model(
+    indata, fit_params, xparam_default=None, anchor_override=None, freeze=None
+):
     """A SCETlibADParamModel with no cache: the REAL _register_params and
     scetlib_full_vector_tf on a registry of the card's lambdas + alphaS +
     pdfEig0, anchored at the card (``anchor_override`` as _resolve_anchor
@@ -108,6 +110,8 @@ def stub_model(indata, fit_params, xparam_default=None, anchor_override=None):
     m._anchor = np.array([anchor[n] for n in m.rabbit_names], dtype=np.float64)
     m._env_spec = None
     m.pdf_coeff_scale = 1.0
+    # rabbit's --freezeParameters, as the model records it from its kwargs
+    m.rabbit_freeze_parameters = list(freeze or [])
     fit = [n for n in fit_params if n in m.rabbit_names]  # others: not the model's
     with contextlib.redirect_stdout(io.StringIO()):
         m._register_params(",".join(fit), "alphaS", xparam_default)
@@ -604,17 +608,24 @@ def main():
         quiet(c.set_layout, np.asarray(parms))
         return c
 
-    def adapter(con, x0):
-        """(live labels, their Jacobian rows) as rabbit's adapter keeps them."""
+    def adapter(con, x0, frozen=()):
+        """(live labels, their Jacobian rows) as rabbit's adapter keeps them.
+
+        ``frozen``: positions frozen as rabbit freezes them (stop_gradient in
+        get_x, Jacobian columns zeroed in eval_physical).
+        """
         if not len(con.labels):
             return [], np.zeros((0, x0.size))
+        mask = tf.constant(np.isin(np.arange(x0.size), list(frozen)))
 
         def val_jac(x):
             xv = tf.Variable(x, dtype=tf.float64)
             with tf.GradientTape() as t:
-                v = con.values(xv)
+                v = con.values(tf.where(mask, tf.stop_gradient(xv), xv))
             j = t.jacobian(v, xv, unconnected_gradients=tf.UnconnectedGradients.ZERO)
-            return v.numpy(), j.numpy()
+            j = j.numpy()
+            j[:, list(frozen)] = 0.0
+            return v.numpy(), j
 
         _, info = build_nonlinear_constraints(
             val_jac, lambda x, v: None, x0, con.lower, con.upper, con.labels
@@ -770,6 +781,141 @@ def main():
         np.isclose(gE[iE], -0.5 * dE, rtol=1e-12)
         and np.isclose(hE[iE], 0.5, rtol=1e-12),
         f"g {gE[iE]!r} (want {-0.5 * dE!r}), h {hE[iE]!r} (want 0.5)",
+    )
+
+    # ---- 10. rows rabbit's adapter dropped beyond item B (follow-up): a
+    # tanh_6 discriminant P - relu(-x)^2 >= 0 with P constant (held or frozen
+    # by rabbit's --freezeParameters) must reach trust-constr as its exact
+    # equivalent x >= -sqrt(P), and must not move the region.
+    def live_check(tag, ind, fit, name, bad, good, freeze=(), live_label=None):
+        """A live row moves ``name`` (or: ``live_label`` is live); theta ``bad``
+        violates a live row, each ``good`` satisfies them all (theta = 0
+        elsewhere)."""
+        try:
+            m = stub_model(ind, fit, freeze=freeze)
+            pp = model_parms(m)
+            con = domain(ind, pp, "margin=0")
+            fz = [pp.index(n) for n in freeze]
+            x0 = np.zeros(len(pp))
+            labs, jac = adapter(con, x0, fz)
+            col = pp.index(name)
+            moves = (
+                any(lab.startswith(live_label) for lab in labs)
+                if live_label is not None
+                else bool(np.any(jac[:, col] != 0.0))
+            )
+            check(
+                f"[{tag}] a live row moves {name}"
+                + (f" ({live_label})" if live_label else ""),
+                moves and bool(np.all(np.isfinite(jac))),
+                str(labs),
+            )
+            rows = [i for i, lab in enumerate(con.labels) if lab in labs]
+
+            def ok_at(theta):
+                x = x0.copy()
+                x[col] = theta
+                v = con.values(tf.constant(x, tf.float64)).numpy()
+                return bool(np.all(v[rows] >= con.lower[rows] - 1e-12))
+
+            check(f"[{tag}] {name} theta={bad:g} violates a live row", not ok_at(bad))
+            for g_ in good:
+                check(f"[{tag}] {name} theta={g_:g} still allowed", ok_at(g_))
+        except Exception as e:  # noqa: BLE001
+            check(f"[{tag}] a live row moves {name}", False, repr(e))
+
+    fit_cs = ["alphaS"] + lam5 + ["pdfEig0"]
+    # 1a. tanh_6 TMD, lambda6 held at 0: cubic = 3*lambda4 + 0.064 >= 0, i.e.
+    # lambda4 >= -0.0213 (theta = (lambda4 - 0.4)/0.5 >= -0.843)
+    live_check(
+        "1a TMD l6 held 0",
+        fake_indata("tanh_6", "tanh_2", lambda6=0.0),
+        fit_cs,
+        "lambda4",
+        -0.9,
+        (-0.8, 0.0),
+    )
+    # 1a-b. tanh_6 TMD, lambda2, delta_lambda2, lambda6 held (0.4, 0, 0.1):
+    # P = 36*0.4*0.1 = 1.44 -> cubic >= -1.2, lambda4 >= -0.4213 (theta -1.643)
+    live_check(
+        "1a TMD P held 1.44",
+        fake_indata("tanh_6", "tanh_2"),
+        ["alphaS", "lambda4", "lambda2_nu", "lambda4_nu", "pdfEig0"],
+        "lambda4",
+        -1.7,
+        (-1.6, 0.0),
+    )
+    # 1b. tanh_6 CS, lambda2_nu and lambda6_nu held (0.15, 0.1): P = 0.06 ->
+    # lambda4_nu >= -0.2449 (theta -0.4899)
+    live_check(
+        "1b CS P held 0.06",
+        fake_indata("tanh_2", "tanh_6"),
+        ["alphaS", "lambda2", "lambda4", "delta_lambda2", "lambda4_nu", "pdfEig0"],
+        "lambda4_nu",
+        -0.5,
+        (-0.48, 0.0),
+    )
+    # 2a. lambda6_nu FITTED but frozen by --freezeParameters at 0
+    fit66 = fit_cs + ["lambda6_nu"]
+    live_check(
+        "2a CS l6nu frozen 0",
+        fake_indata("tanh_2", "tanh_6", lambda6_nu=0.0),
+        fit66,
+        "lambda4_nu",
+        -0.02,
+        (0.0, 0.1),
+        freeze=("lambda6_nu",),
+    )
+    # 2b. frozen at 0.1 (non-degenerate): the original row stays, so
+    # lambda4_nu = -0.1 (lambda4_nu^2 = 0.01 <= 4*0.15*0.1) is still allowed
+    live_check(
+        "2b CS l6nu frozen 0.1",
+        fake_indata("tanh_2", "tanh_6"),
+        fit66,
+        "lambda4_nu",
+        -0.5,
+        (-0.2, 0.0),
+        freeze=("lambda6_nu",),
+        live_label="4*lambda2_nu*lambda6_nu - relu(-lambda4_nu)^2 >= 0 (CS interior)",
+    )
+    # 2c. lambda2_nu and lambda6_nu both frozen (0.15, 0.1): lambda4_nu >=
+    # -0.2449, decided at run time
+    live_check(
+        "2c CS l2nu+l6nu frozen",
+        fake_indata("tanh_2", "tanh_6"),
+        fit66,
+        "lambda4_nu",
+        -0.5,
+        (-0.48, 0.0),
+        freeze=("lambda2_nu", "lambda6_nu"),
+    )
+    # 2d. tanh_6 TMD, lambda6 fitted but frozen at 0
+    live_check(
+        "2d TMD l6 frozen 0",
+        fake_indata("tanh_6", "tanh_2", lambda6=0.0),
+        fit_cs + ["lambda6"],
+        "lambda4",
+        -0.9,
+        (-0.8, 0.0),
+        freeze=("lambda6",),
+    )
+    # 2e. the soft wall with lambda6_nu frozen at 0: a penalty for
+    # lambda4_nu < 0, and a finite gradient (frozen as rabbit freezes)
+    ind2 = fake_indata("tanh_2", "tanh_6", lambda6_nu=0.0)
+    m2 = stub_model(ind2, fit66, freeze=("lambda6_nu",))
+    p2 = model_parms(m2)
+    w2 = arm_wall(ind2, p2)
+    th2 = np.zeros(len(p2))
+    th2[p2.index("lambda4_nu")] = -0.02
+    mask2 = tf.constant([n == "lambda6_nu" for n in p2])
+    x2 = tf.Variable(th2, dtype=tf.float64)
+    with tf.GradientTape() as t2_:
+        pen2 = w2.compute_nll_penalty(tf.where(mask2, tf.stop_gradient(x2), x2), None)
+    g2 = t2_.gradient(pen2, x2).numpy()
+    check(
+        "[2e] soft wall, frozen lambda6_nu = 0: penalty > 0, finite gradient",
+        float(pen2) > 0.0 and bool(np.all(np.isfinite(g2))),
+        f"{float(pen2)!r}",
     )
 
     print(f"\n{len(FAIL)} failure(s)" + (f": {FAIL}" if FAIL else ""))
