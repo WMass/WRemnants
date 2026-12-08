@@ -516,6 +516,21 @@ def add_resolution_uncertainty(
             f"{reco_sel_GF}_muon_source",
             "nominal_weight",
         ]
+    elif type(smearing_uncertainty_helper).__cpp_name__.startswith(
+        "wrem::SmearingUncertaintyHelperParametrized"
+    ):
+        # exact first-order weights: they need the generated curvature in
+        # addition to the response weights
+        cols = [
+            f"{reco_sel_GF}_recoPt",
+            f"{reco_sel_GF}_recoEta",
+            f"{reco_sel_GF}_recoCharge",
+            f"{reco_sel_GF}_genPt",
+            f"{reco_sel_GF}_genEta",
+            f"{reco_sel_GF}_genCharge",
+            f"{reco_sel_GF}_response_weight",
+            "nominal_weight",
+        ]
     else:
         cols = [
             f"{reco_sel_GF}_recoPt",
