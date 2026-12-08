@@ -1198,8 +1198,8 @@ class TheoryHelper(object):
                     self._corr_sep + "Corr", ""
                 ) in self.datagroups.args_from_metadata("theoryCorr"):
                     logger.warning(
-                        f"AlphaS correction histogram {asname} not found in theoryCorrs. "
-                        "Falling back to default alphaS corrections scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfasCorr."
+                        f"No pdfas correction for {self.corr_hist_name} in theoryCorrs. "
+                        f"Falling back to the default alphaS corrections {asname}."
                     )
                     pdf = "ct18z"
                     pdfInfo = theory_utils.pdf_info_map("Zmumu_2016PostVFP", pdf)
@@ -1208,8 +1208,8 @@ class TheoryHelper(object):
                     as_range = theory_utils.pdfMap[pdf]["alphasRange"]
                 else:
                     raise RuntimeError(
-                        f"AlphaS correction histogram {asname} not found in theoryCorrs. "
-                        "Cannot add alphaS uncertainty!"
+                        f"No pdfas correction for {self.corr_hist_name} in theoryCorrs, "
+                        f"nor the fallback {asname}. Cannot add alphaS uncertainty!"
                     )
         else:
             asname = f"{pdfName}alphaS{as_range}"
@@ -1345,7 +1345,7 @@ class TheoryHelper(object):
         pdfs = self.datagroups.args_from_metadata("pdfs")
         theory_corrs = self.datagroups.args_from_metadata("theoryCorr")
 
-        corrs_oldnp = ["scetlib_dyturboMSHT20mcrange", "scetlib_dyturboMSHT20mcrange"]
+        corrs_oldnp = ["scetlib_dyturboMSHT20mbrange", "scetlib_dyturboMSHT20mcrange"]
         corrs_newnp = [
             self.args.mbCorr
             or "scetlib_dyturbo_LatticeNP_MSHT20mbrange_N3p0LL_N2LO_pdfvars",

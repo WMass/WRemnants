@@ -102,6 +102,18 @@ def test_quark_mass_flag_without_new_corrs_raises():
             th.add_quark_mass_vars()
 
 
+def test_quark_mass_old_np_needs_mb_and_mc():
+    # the old-NP mass corrections are used only when both mb and mc are present
+    pdfs = ["msht20", "msht20mcrange_renorm", "msht20mbrange_renorm"]
+    old_mb, old_mc = "scetlib_dyturboMSHT20mbrange", "scetlib_dyturboMSHT20mcrange"
+    th, dg = make_helper([NOMINAL, old_mb, old_mc], pdfs)
+    th.add_quark_mass_vars()
+    assert dg.calls == [f"{old_mb}Corr", f"{old_mc}Corr"]
+    th, dg = make_helper([NOMINAL, old_mc], pdfs)
+    th.add_quark_mass_vars()
+    assert dg.calls == ["pdfMSHT20mbrangeByHelicity", "pdfMSHT20mcrangeByHelicity"]
+
+
 def test_pdf_as_of_suffixed_nominal():
     nominal = f"{FV}_CT18Z_N3p0LL_N2LO_adcorrAV"
     th, dg = make_helper([nominal, PDFVARS, PDFAS, MB, MC])
