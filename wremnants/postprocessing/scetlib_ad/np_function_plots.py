@@ -235,10 +235,10 @@ def lattice_cs_band(bT, nsig=1.0, n_samples=20000, seed=0):
     return (curves.min(axis=0), curves.max(axis=0))
 
 
-def draw_lattice_cs_reference(ax, bT, band=True):
+def draw_lattice_cs_reference(ax, bT, nsig=1.0, band=True):
     """Overlay the lattice-fit CS kernel on a γ̃_ν panel (drawn behind the series)."""
     if band:
-        lo, hi = lattice_cs_band(bT)
+        lo, hi = lattice_cs_band(bT, nsig=nsig)
         ax.fill_between(bT, lo, hi, color="0.55", alpha=0.28, lw=0, zorder=0)
     ax.plot(
         bT,
@@ -312,12 +312,14 @@ def map22_F_eff(
     return map22_f_int(x1, bT, pars) * map22_f_int(x2, bT, pars)
 
 
-def draw_map22_tmd_reference(ax, bT, y_values, colors):
+def draw_map22_tmd_reference(ax, bT, y_values, colors, Q=None, sqrt_s=None):
     """Overlay the MAP22 F_eff analogue on a TMD panel, one curve per y."""
+    Q = MAP22_Q_DEFAULT if Q is None else Q
+    sqrt_s = MAP22_SQRTS_DEFAULT if sqrt_s is None else sqrt_s
     for yi, y in enumerate(y_values):
         ax.plot(
             bT,
-            map22_F_eff(bT, y),
+            map22_F_eff(bT, y, Q, sqrt_s),
             color=colors[yi],
             lw=1.8,
             ls=(0, (1, 1.3)),
@@ -486,6 +488,12 @@ def plot_np_functions(
     n_points: int = 401,
     outpath: str,
     insets: Optional[Sequence[Tuple[str, Series]]] = None,
+    f_ymax: Optional[float] = None,
+    lattice_reference: bool = True,
+    lattice_nsig: float = 1.0,
+    map22_reference: bool = True,
+    map22_Q: Optional[float] = None,
+    map22_sqrts: Optional[float] = None,
     args=None,
 ):
     """Draw the two NP form factors for one or more λ sets."""
@@ -497,7 +505,8 @@ def plot_np_functions(
     bT = np.linspace(0.0, bT_max, n_points)
     fig, (axL, axR) = plt.subplots(1, 2, figsize=(13, 4.5))
     line_fmax = 0.0
-    draw_lattice_cs_reference(axL, bT)
+    if lattice_reference:
+        draw_lattice_cs_reference(axL, bT, nsig=lattice_nsig)
     for s in series:
         shades = _cmap_shades(s.cmap, len(y_values))
         color = shades[0]
@@ -531,8 +540,9 @@ def plot_np_functions(
                 band = _band([f_eff_curve(bT, y, t.eff) for t in s.toys], BAND_PCT)
                 if band is not None:
                     axR.fill_between(bT, band[0], band[1], color=yc, alpha=0.18)
-    y_colors = _y_shades(REFERENCE_GREY, len(y_values))
-    draw_map22_tmd_reference(axR, bT, y_values, y_colors)
+    if map22_reference:
+        y_colors = _y_shades(REFERENCE_GREY, len(y_values))
+        draw_map22_tmd_reference(axR, bT, y_values, y_colors, map22_Q, map22_sqrts)
     axL.axhline(0, color="k", lw=0.5)
     axL.set_xlabel("$b_T$ [GeV$^{-1}$]")
     axL.set_ylabel("$\\tilde\\gamma_\\nu^{\\rm NP}(b_T)$")
@@ -549,7 +559,11 @@ def plot_np_functions(
     axR.set_title("TMD-effective NP factor $F_{\\rm eff}(b_T, y)$", fontsize=11)
     _legend(axR, loc="upper right")
     axR.grid(alpha=0.3)
-    axR.set_ylim(0.0, max(1.1, 1.2 * line_fmax))
+    if getattr(args, "ylim_tmd", None) is not None:
+        axR.set_ylim(args.ylim_tmd[0], args.ylim_tmd[1])
+    else:
+        top = f_ymax if f_ymax is not None else max(1.1, 1.2 * line_fmax)
+        axR.set_ylim(0.0, top)
     if insets:
         titles = [t for (t, _) in insets]
         lams = [s.lam for (_, s) in insets]
@@ -624,7 +638,16 @@ def make_parser():
     p.add_argument("--seed", type=int, default=0, help="band RNG seed")
     p.add_argument("--y", type=float, nargs="+", default=[0.0, 2.5, 5.0])
     p.add_argument("--bT-max", type=float, default=4.0)
+    p.add_argument("--f-ymax", type=float, default=None)
     p.add_argument("--ylim-cs", type=float, nargs=2, default=None)
+    p.add_argument("--ylim-tmd", type=float, nargs=2, default=None)
+    p.add_argument("--no-map22-reference", dest="map22_reference", action="store_false")
+    p.add_argument("--map22-Q", type=float, default=None)
+    p.add_argument("--map22-sqrts", type=float, default=None)
+    p.add_argument(
+        "--no-lattice-reference", dest="lattice_reference", action="store_false"
+    )
+    p.add_argument("--lattice-nsig", type=float, default=1.0)
     p.add_argument("--no-prefit", dest="prefit", action="store_false")
     p.add_argument("-o", dest="outpath", required=True, help="output directory or file")
     return p
@@ -672,10 +695,16 @@ def main(argv=None):
         ]
     plot_np_functions(
         series,
+        lattice_reference=args.lattice_reference,
+        lattice_nsig=args.lattice_nsig,
+        map22_reference=args.map22_reference,
+        map22_Q=args.map22_Q,
+        map22_sqrts=args.map22_sqrts,
         y_values=args.y,
         bT_max=args.bT_max,
         outpath=args.outpath,
         insets=insets,
+        f_ymax=args.f_ymax,
         args=args,
     )
 
