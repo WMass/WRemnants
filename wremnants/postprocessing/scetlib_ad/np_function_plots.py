@@ -106,13 +106,13 @@ def _flat(entry):
     )
 
 
-def read_ad_fitresult(path, card=None, result=None, n_toys=500, seed=0):
+def read_ad_fitresult(path, card=None, n_toys=500, seed=0):
     """``(prefit Tune, postfit Tune, toys [Tune] | None, active faces)``."""
     from rabbit import inputdata, io_tools
 
     if os.path.isdir(path):
         path = os.path.join(path, "fitresults.hdf5")
-    fr, meta = io_tools.get_fitresult(path, result, meta=True)
+    fr, meta = io_tools.get_fitresult(path, meta=True)
     args = (meta.get("meta_info") or {}).get("args") or {}
     pm = _flat(args.get("paramModel"))
     if pm and "SCETlibADParamModel" not in pm:
@@ -143,6 +143,13 @@ def read_ad_fitresult(path, card=None, result=None, n_toys=500, seed=0):
     nm = [str(n) for n in fr["parms"].get().axes[0]]
     floating = [n for n in inp["names"] if n in nm]
     held = {n: float(inp["anchors"][n]) for n in inp["names"] if n not in floating}
+    # a held lambda pinned off its anchor by xparam_default (last token wins)
+    pins = [t.split("=", 1)[1] for t in pm.split() if t.startswith("xparam_default=")]
+    for n, v in (kv.split("=") for kv in (pins[-1] if pins else "").split(",") if kv):
+        if n in held:
+            if inp["specs"][n][0] is not None:
+                raise ValueError(f"{path}: xparam_default pins reparametrised held {n}")
+            held[n] = float(v)
     post = dict(held, **physical("parms", floating))
     pre = dict(held, **physical("parms_prefit", floating))
     forms = (inp["np_model"], inp["np_model_nu"])
@@ -158,6 +165,11 @@ def read_ad_fitresult(path, card=None, result=None, n_toys=500, seed=0):
         + f"; held {held}"
         + (f"; ON ACTIVE FACE(S): {faces} (band pinched there)" if faces else "")
     )
+    if faces:
+        print(
+            "[np_function_plots] WARNING: active face; with a walled-Hessian "
+            "covariance the band can cross the face"
+        )
     toys = None
     if "cov" in fr and n_toys > 0:
         idx = [nm.index(n) for n in floating]
@@ -179,16 +191,14 @@ def read_ad_fitresult(path, card=None, result=None, n_toys=500, seed=0):
 
 @dataclass
 class Series:
-    """A curve to draw: a λ set, styling, and optional toys for an error band."""
+    """A curve to draw: a λ set, styling, and optional toys for a 68 % band."""
 
     label: str
     lam: Tune
-    color: Optional[str] = None
+    cmap: str
     linestyle: str = "-"
     lw: float = 2.0
     toys: Optional[List[Tune]] = None
-    band_pct: Tuple[float, float] = (16.0, 84.0)
-    cmap: Optional[str] = None
 
 
 LATTICE_CS_MU = np.array([1.6853, 0.087, 0.0074])
@@ -225,10 +235,10 @@ def lattice_cs_band(bT, nsig=1.0, n_samples=20000, seed=0):
     return (curves.min(axis=0), curves.max(axis=0))
 
 
-def draw_lattice_cs_reference(ax, bT, nsig=1.0, band=True):
+def draw_lattice_cs_reference(ax, bT, band=True):
     """Overlay the lattice-fit CS kernel on a γ̃_ν panel (drawn behind the series)."""
     if band:
-        lo, hi = lattice_cs_band(bT, nsig=nsig)
+        lo, hi = lattice_cs_band(bT)
         ax.fill_between(bT, lo, hi, color="0.55", alpha=0.28, lw=0, zorder=0)
     ax.plot(
         bT,
@@ -302,20 +312,21 @@ def map22_F_eff(
     return map22_f_int(x1, bT, pars) * map22_f_int(x2, bT, pars)
 
 
-def draw_map22_tmd_reference(ax, bT, y_values, colors, Q=None, sqrt_s=None):
+def draw_map22_tmd_reference(ax, bT, y_values, colors):
     """Overlay the MAP22 F_eff analogue on a TMD panel, one curve per y."""
-    Q = MAP22_Q_DEFAULT if Q is None else Q
-    sqrt_s = MAP22_SQRTS_DEFAULT if sqrt_s is None else sqrt_s
     for yi, y in enumerate(y_values):
         ax.plot(
             bT,
-            map22_F_eff(bT, y, Q, sqrt_s),
+            map22_F_eff(bT, y),
             color=colors[yi],
             lw=1.8,
             ls=(0, (1, 1.3)),
             zorder=1,
             label=f"MAP22, y={y:g}",
         )
+
+
+BAND_PCT = (16.0, 84.0)
 
 
 def _band(curves, pct):
@@ -417,13 +428,6 @@ def _param_inset_compare(ax, lams, titles, sector, corner="upper right"):
     )
 
 
-def _fixed_color(c):
-    """Resolve a ``"CN"`` property-cycle reference to a concrete colour NOW."""
-    import matplotlib.colors as mcolors
-
-    return mcolors.to_hex(mcolors.to_rgba(c)) if isinstance(c, str) else c
-
-
 NUM_CMAP = "viridis"
 
 
@@ -438,44 +442,29 @@ REFERENCE_GREY = "0.35"
 
 def _cmap_shades(name, n):
     """``n`` colours across one colormap, over :data:`CMAP_SHADE_RANGE`."""
+    import matplotlib.colors as mcolors
     import matplotlib.pyplot as plt
 
     cmap = plt.get_cmap(name)
     lo, hi = CMAP_SHADE_RANGE
     if n <= 1:
-        return [_to_hex(cmap(lo)[:3])]
-    return [_to_hex(cmap(t)[:3]) for t in np.linspace(lo, hi, n)]
+        return [mcolors.to_hex(cmap(lo)[:3])]
+    return [mcolors.to_hex(cmap(t)[:3]) for t in np.linspace(lo, hi, n)]
 
 
 def _y_shades(base, n):
     """``n`` shades of ONE hue, dark (first y) -> light (last y)."""
-    rgb = np.asarray(_to_rgb(base), dtype=float)
+    import matplotlib.colors as mcolors
+
+    rgb = np.asarray(mcolors.to_rgb(base), dtype=float)
     if n <= 1:
-        return [_to_hex(rgb)]
+        return [mcolors.to_hex(rgb)]
     dark = rgb * 0.55
     light = 1.0 - (1.0 - rgb) * 0.55
-    return [_to_hex(dark + (light - dark) * t) for t in np.linspace(0.0, 1.0, n)]
-
-
-def _series_colors(s, n_y, fallback):
-    """``(CS-panel colour, [per-y TMD colours])`` for one series."""
-    if s.cmap:
-        shades = _cmap_shades(s.cmap, n_y)
-        return (_fixed_color(s.color) if s.color else shades[0], shades)
-    base = _fixed_color(s.color or fallback)
-    return (base, _y_shades(base, n_y))
-
-
-def _to_rgb(c):
-    import matplotlib.colors as mcolors
-
-    return mcolors.to_rgb(c)
-
-
-def _to_hex(rgb):
-    import matplotlib.colors as mcolors
-
-    return mcolors.to_hex(np.clip(rgb, 0.0, 1.0))
+    return [
+        mcolors.to_hex(np.clip(dark + (light - dark) * t, 0.0, 1.0))
+        for t in np.linspace(0.0, 1.0, n)
+    ]
 
 
 def _legend(ax, loc):
@@ -496,14 +485,7 @@ def plot_np_functions(
     bT_max: float = 4.0,
     n_points: int = 401,
     outpath: str,
-    inset_from: Optional[Series] = None,
     insets: Optional[Sequence[Tuple[str, Series]]] = None,
-    f_ymax: Optional[float] = None,
-    lattice_reference: bool = True,
-    lattice_nsig: float = 1.0,
-    map22_reference: bool = True,
-    map22_Q: Optional[float] = None,
-    map22_sqrts: Optional[float] = None,
     args=None,
 ):
     """Draw the two NP form factors for one or more λ sets."""
@@ -514,13 +496,11 @@ def plot_np_functions(
 
     bT = np.linspace(0.0, bT_max, n_points)
     fig, (axL, axR) = plt.subplots(1, 2, figsize=(13, 4.5))
-    auto_colors = [c for c in plt.rcParams["axes.prop_cycle"].by_key()["color"]]
     line_fmax = 0.0
-    if lattice_reference:
-        draw_lattice_cs_reference(axL, bT, nsig=lattice_nsig)
-    n_y = len(y_values)
-    for si, s in enumerate(series):
-        color, shades = _series_colors(s, n_y, auto_colors[si % len(auto_colors)])
+    draw_lattice_cs_reference(axL, bT)
+    for s in series:
+        shades = _cmap_shades(s.cmap, len(y_values))
+        color = shades[0]
         axL.plot(
             bT,
             gamma_nu_curve(bT, s.lam.gnu),
@@ -530,7 +510,7 @@ def plot_np_functions(
             ls=s.linestyle,
         )
         if s.toys:
-            band = _band([gamma_nu_curve(bT, t.gnu) for t in s.toys], s.band_pct)
+            band = _band([gamma_nu_curve(bT, t.gnu) for t in s.toys], BAND_PCT)
             if band is not None:
                 axL.fill_between(
                     bT,
@@ -538,7 +518,7 @@ def plot_np_functions(
                     band[1],
                     color=color,
                     alpha=0.22,
-                    label=f"{s.label} {int(s.band_pct[1] - s.band_pct[0])}% band",
+                    label=f"{s.label} 68% band",
                 )
         for yi, y in enumerate(y_values):
             yc = shades[yi]
@@ -548,12 +528,11 @@ def plot_np_functions(
                 bT, line, color=yc, lw=s.lw, ls=s.linestyle, label=f"{s.label}, y={y:g}"
             )
             if s.toys:
-                band = _band([f_eff_curve(bT, y, t.eff) for t in s.toys], s.band_pct)
+                band = _band([f_eff_curve(bT, y, t.eff) for t in s.toys], BAND_PCT)
                 if band is not None:
                     axR.fill_between(bT, band[0], band[1], color=yc, alpha=0.18)
-    if map22_reference:
-        y_colors = _y_shades(REFERENCE_GREY, len(y_values))
-        draw_map22_tmd_reference(axR, bT, y_values, y_colors, map22_Q, map22_sqrts)
+    y_colors = _y_shades(REFERENCE_GREY, len(y_values))
+    draw_map22_tmd_reference(axR, bT, y_values, y_colors)
     axL.axhline(0, color="k", lw=0.5)
     axL.set_xlabel("$b_T$ [GeV$^{-1}$]")
     axL.set_ylabel("$\\tilde\\gamma_\\nu^{\\rm NP}(b_T)$")
@@ -570,21 +549,15 @@ def plot_np_functions(
     axR.set_title("TMD-effective NP factor $F_{\\rm eff}(b_T, y)$", fontsize=11)
     _legend(axR, loc="upper right")
     axR.grid(alpha=0.3)
-    if getattr(args, "ylim_tmd", None) is not None:
-        axR.set_ylim(args.ylim_tmd[0], args.ylim_tmd[1])
-    else:
-        top = f_ymax if f_ymax is not None else max(1.1, 1.2 * line_fmax)
-        axR.set_ylim(0.0, top)
+    axR.set_ylim(0.0, max(1.1, 1.2 * line_fmax))
     if insets:
         titles = [t for (t, _) in insets]
         lams = [s.lam for (_, s) in insets]
         _param_inset_compare(axL, lams, titles, "gnu", corner="upper right")
         _param_inset_compare(axR, lams, titles, "eff", corner="lower left")
-    else:
-        inset = inset_from if inset_from is not None else series[-1] if series else None
-        if inset is not None:
-            _param_inset(axL, inset.lam, "gnu", corner="upper right")
-            _param_inset(axR, inset.lam, "eff", corner="lower left")
+    elif series:
+        _param_inset(axL, series[-1].lam, "gnu", corner="upper right")
+        _param_inset(axR, series[-1].lam, "eff", corner="lower left")
     fig.tight_layout()
     outdir, basename = _split_outpath(outpath, default_name="np_functions.png")
     _save_plot(outdir, basename, fig=fig, args=args, dpi=140)
@@ -646,24 +619,14 @@ def make_parser():
             help=f"scetlib_ad fitresults (or its run directory) of the {word} tune",
         )
         p.add_argument(f"--{side}-label", help=f"legend label of the {word}")
-        p.add_argument(f"--{side}-result", help="result group suffix")
     p.add_argument("--card", help="card for the θ -> λ map (default: the fit's)")
     p.add_argument("--n-toys", type=int, default=500, help="band toys per fit")
     p.add_argument("--seed", type=int, default=0, help="band RNG seed")
     p.add_argument("--y", type=float, nargs="+", default=[0.0, 2.5, 5.0])
     p.add_argument("--bT-max", type=float, default=4.0)
-    p.add_argument("--f-ymax", type=float, default=None)
     p.add_argument("--ylim-cs", type=float, nargs=2, default=None)
-    p.add_argument("--ylim-tmd", type=float, nargs=2, default=None)
-    p.add_argument("--no-map22-reference", dest="map22_reference", action="store_false")
-    p.add_argument("--map22-Q", type=float, default=None)
-    p.add_argument("--map22-sqrts", type=float, default=None)
-    p.add_argument(
-        "--no-lattice-reference", dest="lattice_reference", action="store_false"
-    )
-    p.add_argument("--lattice-nsig", type=float, default=1.0)
     p.add_argument("--no-prefit", dest="prefit", action="store_false")
-    p.add_argument("--outpath", "-o", required=True)
+    p.add_argument("-o", dest="outpath", required=True, help="output directory or file")
     return p
 
 
@@ -671,15 +634,14 @@ def _side(args, side):
     pre, post, toys, _ = read_ad_fitresult(
         getattr(args, f"{side}_fitresult"),
         card=args.card,
-        result=getattr(args, f"{side}_result"),
         n_toys=args.n_toys,
         seed=args.seed,
     )
     cmap = NUM_CMAP if side == "num" else DEN_CMAP
     print(f"[np_function_plots] {side}: {len(toys or [])}-toy 68% band")
     return [
-        Series("prefit (λ_central)", pre, None, "--", 1.8, cmap=cmap),
-        Series("postfit", post, None, "-", 2.0, toys=toys, cmap=cmap),
+        Series("prefit (λ_central)", pre, cmap, "--", 1.8),
+        Series("postfit", post, cmap, "-", 2.0, toys=toys),
     ]
 
 
@@ -710,16 +672,10 @@ def main(argv=None):
         ]
     plot_np_functions(
         series,
-        lattice_reference=args.lattice_reference,
-        lattice_nsig=args.lattice_nsig,
-        map22_reference=args.map22_reference,
-        map22_Q=args.map22_Q,
-        map22_sqrts=args.map22_sqrts,
         y_values=args.y,
         bT_max=args.bT_max,
         outpath=args.outpath,
         insets=insets,
-        f_ymax=args.f_ymax,
         args=args,
     )
 
