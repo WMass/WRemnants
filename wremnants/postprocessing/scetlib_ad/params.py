@@ -10,6 +10,7 @@ the anchor is read from the theory correction's recorded runcard.
 """
 
 import ast
+import configparser
 import math
 
 # SCETlib gradient name -> rabbit-facing name. Exact-match renames; the TNP and
@@ -417,16 +418,9 @@ _QED_KEY_ORDERS = {
     "mz": ("ll", "nll", "nllp"),
 }
 _QED_OFF = ("off", "no", "none", "false", "0", "")
-# The spellings SCETlib accepts for a boolean (ConfigParser.getboolean).
+# The spellings SCETlib's runcard reader accepts for a boolean (getboolean).
 _QED_BOOL = {
-    "yes": "yes",
-    "true": "yes",
-    "on": "yes",
-    "1": "yes",
-    "no": "no",
-    "false": "no",
-    "off": "no",
-    "0": "no",
+    k: "yes" if v else "no" for k, v in configparser.ConfigParser.BOOLEAN_STATES.items()
 }
 
 

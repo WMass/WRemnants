@@ -434,6 +434,7 @@ class SCETlibADParamModel(ParamModel):
             adp.qed_step_of(n) for n in self.rabbit_names if adp.qed_step_of(n)
         )
         qed_conf = self._cache_config().get(adp.QED_SECTION)
+        self._qed_rule = rule
         self._qed_selected = ()
         if not present:
             if rule == "top2" and adp.qed_kappa_requested(qed_conf):
@@ -606,6 +607,12 @@ class SCETlibADParamModel(ParamModel):
             )
         # The QED order steps are set by qed_nuisances, not fit_params.
         qed_sel = {adp.qed_step_name(x) for x in self._qed_selected}
+        unselected = [n for n in requested if adp.qed_step_of(n) and n not in qed_sel]
+        if unselected and _as_name_tuple(fit_params) not in ((), ("all",)):
+            raise ValueError(
+                f"SCETlibADParamModel: fit_params names {unselected}, which "
+                f"qed_nuisances={self._qed_rule} does not float."
+            )
         requested = tuple(
             n for n in requested if adp.qed_step_of(n) is None or n in qed_sel
         ) + tuple(n for n in available if n in qed_sel and n not in requested)
