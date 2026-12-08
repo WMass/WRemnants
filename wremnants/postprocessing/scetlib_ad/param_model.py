@@ -60,6 +60,7 @@ import tensorflow as tf
 from rabbit.param_models.param_model import ParamModel
 from wremnants.postprocessing.scetlib_ad import params as adp
 from wremnants.postprocessing.scetlib_ad import response as response_mod
+from wremnants.postprocessing.scetlib_ad.np_damping_wall import register_param_model
 from wremnants.postprocessing.scetlib_ad.response import (
     DEFAULT_RESPONSE_GROUP,
     RATIO_FLOOR_MIN,
@@ -360,6 +361,9 @@ class SCETlibADParamModel(ParamModel):
         )
 
         self._setup_priors(priors, prior_sigmas)
+        # np_damping_wall reads the physical lambdas from this model's
+        # scetlib_full_vector_tf; it finds the model through the fit's indata.
+        register_param_model(indata, self)
 
         print(
             f"[SCETlibADParamModel] {self.core} | {self._fold.describe()} | "

@@ -24,6 +24,14 @@ runcard and a gen |Y| axis to 2.5.
   8. The default on tanh_6 (TMD and CS): relu^2 on the interior discriminants,
      C^2 elsewhere, no condition registered twice, penalty == the mixed numpy
      reference, one INFO line.
+  9. PR #756 review reproducers, through the real param-model registration
+     (stub_model) and, for the hard constraints, rabbit's scipy adapter:
+     A the wall evaluates the model's SCETlib vector (a held lambda pinned by
+     xparam_default, a fitted one's anchor_override), and refuses without a
+     model; B the tanh_6 CS row survives the adapter with lambda6_nu held at
+     0; C the |Y| = 0 rows do not depend on delta_lambda2; D a frozen
+     lambda_inf below the 1e-3 floor is refused; E (also 2.) the autodiff
+     slope and curvature exactly at the ramp join.
 Exits 1 on any failure."""
 
 import contextlib
@@ -42,7 +50,9 @@ def check(name, ok, msg=""):
         FAIL.append(name)
 
 
-def fake_indata(np_model="tanh_2", np_model_nu="tanh_2"):
+def fake_indata(np_model="tanh_2", np_model_nu="tanh_2", **card):
+    import tensorflow as tf
+
     npsec = {
         "np_model_nu": np_model_nu,
         "lambda2_nu": "0.15",
@@ -59,6 +69,7 @@ def fake_indata(np_model="tanh_2", np_model_nu="tanh_2"):
         npsec["lambda6"] = "0.1"
     if np_model_nu == "tanh_6":
         npsec["lambda6_nu"] = "0.1"
+    npsec.update({k: str(v) for k, v in card.items()})
     axis = types.SimpleNamespace(
         name="absYVGen",
         edges=np.array([0, 0.15, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5, 1.8, 2, 2.5]),
@@ -72,7 +83,38 @@ def fake_indata(np_model="tanh_2", np_model_nu="tanh_2"):
         channel_info={"ch0": {"axes": [axis]}},
         auxiliary=None,
         procs=np.array(["Z"]),
+        dtype=tf.float64,
     )
+
+
+def stub_model(indata, fit_params, xparam_default=None, anchor_override=None):
+    """A SCETlibADParamModel with no cache: the REAL _register_params and
+    scetlib_full_vector_tf on a registry of the card's lambdas + alphaS +
+    pdfEig0, anchored at the card (``anchor_override`` as _resolve_anchor
+    applies it). Registered on ``indata`` for the wall, where the module can.
+    """
+    from wremnants.postprocessing.scetlib_ad import np_damping_wall as W
+    from wremnants.postprocessing.scetlib_ad import params as adp
+    from wremnants.postprocessing.scetlib_ad.param_model import SCETlibADParamModel
+
+    cfg = indata.metadata["scetlib_corr_config"]["Z"]["config"]
+    lams = [k for k in cfg["Nonperturbative"] if k.startswith(("lambda", "delta"))]
+    m = SCETlibADParamModel.__new__(SCETlibADParamModel)
+    m.indata = indata
+    m.rabbit_names = ["alphaS"] + lams + ["pdfEig0"]
+    anchor = {"alphaS": 0.118, "pdfEig0": 0.0}
+    anchor.update({n: adp.corr_anchor_value(cfg, n) for n in lams})
+    anchor.update(anchor_override or {})
+    m._anchor = np.array([anchor[n] for n in m.rabbit_names], dtype=np.float64)
+    m._env_spec = None
+    m.pdf_coeff_scale = 1.0
+    fit = [n for n in fit_params if n in m.rabbit_names]  # others: not the model's
+    with contextlib.redirect_stdout(io.StringIO()):
+        m._register_params(",".join(fit), "alphaS", xparam_default)
+    reg = getattr(W, "register_param_model", None)
+    if reg is not None:  # the pre-fix module has no registry and ignores it
+        reg(indata, m)
+    return m
 
 
 def analytic(x, d):
@@ -141,6 +183,13 @@ def main():
             )
 
     # ---- 2. TF autodiff of the ramp
+    import inspect
+
+    tf_ops = {
+        k: getattr(tf, k)
+        for k in inspect.signature(W.c2_ramp).parameters
+        if k in ("maximum", "minimum", "where")
+    }
     d = 3.15e-6
     xs = np.array(
         [-d, 1e-3 * d, 0.5 * d, (1 - 1e-6) * d, (1 + 1e-6) * d, 2 * d, 100 * d]
@@ -148,7 +197,7 @@ def main():
     x = tf.Variable(xs, dtype=tf.float64)
     with tf.GradientTape() as t2:
         with tf.GradientTape() as t1:
-            p = W.c2_ramp(x, d, maximum=tf.maximum, minimum=tf.minimum)
+            p = W.c2_ramp(x, d, **tf_ops)
             s = tf.reduce_sum(p)
         g = t1.gradient(s, x)
     hdiag = t2.gradient(g, x)
@@ -160,6 +209,27 @@ def main():
         np.allclose(hdiag.numpy(), p2_ref, rtol=1e-8, atol=1e-12),
         f"{hdiag.numpy()} vs {p2_ref}",
     )
+
+    # ---- 2b. TF autodiff EXACTLY at the knots (kdlong, PR #756): a min/max
+    # clip passes the gradient through both terms at x == delta (2 delta, 4)
+    for knot, p1_ref, p2_ref in ((d, d, 2.0), (0.0, 0.0, 0.0)):
+        xv = tf.Variable(knot, dtype=tf.float64)
+        with tf.GradientTape() as t2:
+            with tf.GradientTape() as t1:
+                p = W.c2_ramp(xv, d, **tf_ops)
+            g = t1.gradient(p, xv)
+        h2 = t2.gradient(g, xv)
+        at = "delta" if knot else "0"
+        check(
+            f"TF P' exactly at x = {at}",
+            g is not None and np.isclose(float(g), p1_ref, rtol=1e-12, atol=1e-300),
+            f"{None if g is None else float(g)!r} vs {p1_ref!r}",
+        )
+        check(
+            f"TF P'' exactly at x = {at}",
+            h2 is not None and np.isclose(float(h2), p2_ref, rtol=1e-12, atol=1e-300),
+            f"{None if h2 is None else float(h2)!r} vs {p2_ref!r}",
+        )
 
     # ---- 3. per-condition raw widths
     conds = W.damping_conditions("tanh_2", "tanh_2", 2.5)
@@ -196,6 +266,7 @@ def main():
             "pdfEig0",
         ]
     )
+    stub_model(indata, list(names))
     Map = W.NPDampingMapping
     Wall = W.NPDampingWall
 
@@ -406,6 +477,7 @@ def main():
     )
     ind6 = fake_indata("tanh_6", "tanh_2")
     names6 = np.array(list(names) + ["lambda6"])
+    stub_model(ind6, list(names6))
 
     def t6():
         w = Wall(Map.parse_args(ind6, "smooth=c2"), tf.float64)
@@ -418,6 +490,7 @@ def main():
     for forms in (("tanh_6", "tanh_2"), ("tanh_2", "tanh_6"), ("tanh_6", "tanh_6")):
         ind = fake_indata(*forms)
         parms = names6 if forms == ("tanh_6", "tanh_2") else names66
+        stub_model(ind, list(parms))
         tag = f"np_model={forms[0]}, np_model_nu={forms[1]}"
 
         def arm(*args, ind=ind, parms=parms):
@@ -509,6 +582,195 @@ def main():
                 f"[{tag}] trial {trial}: smooth=relu2 == relu^2 numpy reference",
                 np.isclose(got_r, ref_r, rtol=1e-11, atol=1e-300),
             )
+
+    # ---- 9. PR #756 review reproducers (kdlong 2026-11-30, davidwalter2
+    # 2026-12-08): each through the real param-model registration and, for
+    # the hard constraints, through rabbit's own scipy adapter.
+    from rabbit.constraints.scipy_adapter import build_nonlinear_constraints
+
+    lam5 = ["lambda2", "lambda4", "delta_lambda2", "lambda2_nu", "lambda4_nu"]
+
+    def quiet(fn, *a):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return fn(*a)
+
+    def arm_wall(ind, parms, *args):
+        w = Wall(Map.parse_args(ind, *args), tf.float64)
+        quiet(lambda: w.set_expectations(None, None, parms=np.asarray(parms)))
+        return w
+
+    def domain(ind, parms, *args):
+        c = W.NPDomainConstraints(ind, *args)
+        quiet(c.set_layout, np.asarray(parms))
+        return c
+
+    def adapter(con, x0):
+        """(live labels, their Jacobian rows) as rabbit's adapter keeps them."""
+        if not len(con.labels):
+            return [], np.zeros((0, x0.size))
+
+        def val_jac(x):
+            xv = tf.Variable(x, dtype=tf.float64)
+            with tf.GradientTape() as t:
+                v = con.values(xv)
+            j = t.jacobian(v, xv, unconnected_gradients=tf.UnconnectedGradients.ZERO)
+            return v.numpy(), j.numpy()
+
+        _, info = build_nonlinear_constraints(
+            val_jac, lambda x, v: None, x0, con.lower, con.upper, con.labels
+        )
+        live = info["live"]
+        return [lab for lab, k in zip(con.labels, live) if k], val_jac(x0)[1][live]
+
+    def model_parms(m):
+        return [p.decode() if isinstance(p, bytes) else str(p) for p in m.params]
+
+    # A (P1, :779): lambda4_nu NOT fitted, pinned by xparam_default at -0.1
+    # (anti-damping); the card says 0.
+    indA = fake_indata()
+    mA = stub_model(
+        indA,
+        ["alphaS", "lambda2", "lambda4", "delta_lambda2", "lambda2_nu", "pdfEig0"],
+        xparam_default="lambda4_nu=-0.1",
+    )
+    pA = model_parms(mA)
+    fullA = mA.scetlib_full_vector_tf(tf.zeros(len(pA), tf.float64)).numpy()
+    check(
+        "[A] precondition: the model evaluates lambda4_nu = -0.1",
+        fullA[mA.rabbit_names.index("lambda4_nu")] == -0.1,
+    )
+    check(
+        "[A] wall refuses the anti-damping held lambda4_nu",
+        raises(lambda: arm_wall(indA, pA), ValueError),
+    )
+    check(
+        "[A] NPDomainConstraints refuses it too",
+        raises(lambda: domain(indA, pA, "margin=0"), ValueError),
+    )
+    check(
+        "[A] wall refuses a fit with no SCETlibADParamModel registered",
+        raises(lambda: arm_wall(fake_indata(), pA), ValueError),
+    )
+    # A, fitted lambdas: a model anchor off the card (anchor_override) must
+    # reach the wall; the fit vector is permuted to check name resolution.
+    indA2 = fake_indata()
+    mA2 = stub_model(
+        indA2,
+        ["alphaS"] + lam5 + ["pdfEig0"],
+        anchor_override={"lambda4_nu": 0.05, "lambda2": 0.3, "lambda_inf": 0.8},
+    )
+    pA2 = model_parms(mA2)
+    perm = list(reversed(pA2)) + ["someNuisance"]
+    try:
+        wA2 = arm_wall(indA2, perm)
+        thA2 = np.random.default_rng(2).normal(size=len(perm))
+        full = mA2.scetlib_full_vector_tf(
+            tf.constant([thA2[perm.index(n)] for n in pA2], tf.float64)
+        ).numpy()
+        vals = wA2._physical(tf.constant(thA2, tf.float64))
+        bad = {
+            n: (float(vals[n]), float(full[mA2.rabbit_names.index(n)]))
+            for n in wA2.inputs["names"]
+            if not np.isclose(
+                float(vals[n]), full[mA2.rabbit_names.index(n)], rtol=1e-14, atol=0
+            )
+        }
+        check("[A] wall lambdas == the model's SCETlib vector", not bad, str(bad))
+    except Exception as e:  # noqa: BLE001
+        check("[A] wall lambdas == the model's SCETlib vector", False, repr(e))
+
+    # B (P1, :412): tanh_6 CS, lambda4_nu floated from 0, lambda6_nu held at 0
+    indB = fake_indata("tanh_2", "tanh_6", lambda6_nu=0.0)
+    mB = stub_model(indB, ["alphaS"] + lam5 + ["pdfEig0"])
+    pB = model_parms(mB)
+    x0B = np.zeros(len(pB))
+    try:
+        labB, jB = adapter(domain(indB, pB, "margin=0"), x0B)
+        col = pB.index("lambda4_nu")
+        check(
+            "[B] a row that moves lambda4_nu reaches trust-constr",
+            bool(np.any(jB[:, col] != 0.0)),
+            str(labB),
+        )
+        conB = domain(indB, pB, "margin=0")
+        xbad = x0B.copy()
+        xbad[col] = -0.2  # lambda4_nu = -0.1
+        vbad = conB.values(tf.constant(xbad, tf.float64)).numpy()
+        rows = [i for i, lab in enumerate(conB.labels) if lab in labB]
+        check(
+            "[B] lambda4_nu = -0.1 violates a live row",
+            bool(np.any(vbad[rows] < conB.lower[rows])),
+        )
+    except Exception as e:  # noqa: BLE001
+        check("[B] a row that moves lambda4_nu reaches trust-constr", False, repr(e))
+
+    # C (P2, :466): lambda2 held at 0, delta_lambda2 floated, margin=0.01
+    indC = fake_indata(lambda2=0.0)
+    mC = stub_model(
+        indC,
+        ["alphaS", "lambda4", "delta_lambda2", "lambda2_nu", "lambda4_nu", "pdfEig0"],
+    )
+    pC = model_parms(mC)
+    try:
+        adapter(domain(indC, pC, "margin=0.01"), np.zeros(len(pC)))
+        check("[C] margin=0.01 hard constraints pass rabbit's adapter", True)
+    except Exception as e:  # noqa: BLE001
+        check("[C] margin=0.01 hard constraints pass rabbit's adapter", False, repr(e))
+    wC = arm_wall(indC, pC, "margin=0.01")
+    thC = np.zeros(len(pC))
+    thC[pC.index("delta_lambda2")] = 0.02  # L2(2.5) = 6.25*0.01 >= 0.01
+    thC[pC.index("lambda4_nu")] = 0.04  # lambda4_nu = 0.02 >= 0.01
+    check(
+        "[C] soft wall: no penalty at a point satisfying every margin",
+        tf_pen(wC, thC) == 0.0,
+        f"{tf_pen(wC, thC)!r}",
+    )
+    for tmd in ("tanh_2", "tanh_6"):
+        y0 = [
+            c for c in W.damping_conditions(tmd, "tanh_2", 2.5) if "|Y|=0 " in c.label
+        ]
+        check(
+            f"[C] no |Y|=0 row lists delta_lambda2 ({tmd})",
+            len(y0) == 2 and all("delta_lambda2" not in c.names for c in y0),
+            str([c.names for c in y0]),
+        )
+
+    # D (kdlong, :802): a frozen lambda_inf below the 1e-3 floor
+    for linf, bad in ((0.0005, True), (1e-3, False)):
+        indD = fake_indata(lambda_inf=linf)
+        stub_model(indD, ["alphaS"] + lam5 + ["pdfEig0"])
+        pD = ["alphaS"] + lam5 + ["pdfEig0"]
+        if bad:
+            ok = raises(lambda: arm_wall(indD, pD), ValueError)
+        else:
+            try:
+                arm_wall(indD, pD)
+                ok = True
+            except Exception as e:  # noqa: BLE001
+                ok = False
+                print("   unexpected", repr(e))
+        check(
+            f"[D] frozen lambda_inf = {linf:g} {'refused' if bad else 'accepted'}",
+            ok,
+        )
+
+    # E through the wall: the lambda4_nu face exactly at its ramp join
+    indE = fake_indata()
+    stub_model(indE, ["alphaS"] + lam5 + ["pdfEig0"])
+    pE = ["alphaS"] + lam5 + ["pdfEig0"]
+    wE = arm_wall(indE, pE)
+    cE = [c for c in wE._active if c.label.startswith("lambda4_nu")][0]
+    dE = wE.delta / cE.scale
+    thE = np.zeros(len(pE))
+    thE[pE.index("lambda4_nu")] = -2.0 * dE  # bound - coeff = d exactly
+    gE, hE = tf_grad_hvp(wE, thE, np.eye(len(pE))[pE.index("lambda4_nu")])
+    iE = pE.index("lambda4_nu")
+    check(
+        "[E] wall gradient / curvature exactly at a ramp join",
+        np.isclose(gE[iE], -0.5 * dE, rtol=1e-12)
+        and np.isclose(hE[iE], 0.5, rtol=1e-12),
+        f"g {gE[iE]!r} (want {-0.5 * dE!r}), h {hE[iE]!r} (want 0.5)",
+    )
 
     print(f"\n{len(FAIL)} failure(s)" + (f": {FAIL}" if FAIL else ""))
     return 1 if FAIL else 0
