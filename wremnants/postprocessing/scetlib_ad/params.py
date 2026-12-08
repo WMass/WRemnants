@@ -421,9 +421,11 @@ _QED_OFF = ("off", "no", "none", "false", "0", "")
 _QED_BOOL = {
     "yes": "yes",
     "true": "yes",
+    "on": "yes",
     "1": "yes",
     "no": "no",
     "false": "no",
+    "off": "no",
     "0": "no",
 }
 
@@ -458,6 +460,14 @@ def qed_effective(qed_section):
 
 def qed_is_on(qed_section):
     return qed_effective(qed_section)["qed_isr"] != "off"
+
+
+def qed_kappa_requested(qed_section):
+    """True if the runcard's ``[QED]`` explicitly asks for the order-step
+    multipliers (``qed_kappa`` = a true boolean spelling) at a QED-on order."""
+    body = {str(k).lower(): v for k, v in (qed_section or {}).items()}
+    raw = str(body.get("qed_kappa", "")).strip().lower()
+    return _QED_BOOL.get(raw) == "yes" and qed_is_on(qed_section)
 
 
 def compare_qed_config(corr_cfg, cache_cfg):

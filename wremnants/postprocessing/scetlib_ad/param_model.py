@@ -246,7 +246,8 @@ class SCETlibADParamModel(ParamModel):
         xparam_default
             ``name=value,...`` shifting the fit start (and the prior mean) off
             the anchor, for injection / closure tests; reparametrised names are
-            in theta units. The ratio denominator always stays the anchor.
+            in theta units and must be fitted. The ratio denominator always
+            stays the anchor.
         pdf_coeff_scale
             Confidence-level convention for the PDF eigenvector coefficients:
             the fitted ``pdfEig{i}`` is a unit nuisance theta and SCETlib is
@@ -435,6 +436,13 @@ class SCETlibADParamModel(ParamModel):
         qed_conf = self._cache_config().get(adp.QED_SECTION)
         self._qed_selected = ()
         if not present:
+            if rule == "top2" and adp.qed_kappa_requested(qed_conf):
+                raise ValueError(
+                    "SCETlibADParamModel: the cache's runcard sets [QED] "
+                    "qed_kappa, but the cache registers no qed_kappa_* "
+                    "parameters (built by a SCETlib without the order-step "
+                    "multipliers). Rebuild the cache, or pass qed_nuisances=none."
+                )
             if adp.qed_is_on(qed_conf):
                 print(
                     "[SCETlibADParamModel] note: the cache computes QED ISR "
@@ -718,11 +726,18 @@ class SCETlibADParamModel(ParamModel):
             )
         # Envelope nuisances: unit nuisances centred on zero (the anchor).
         defaults = np.concatenate([defaults, np.zeros(len(self._env_names))])
-        for name, val in _parse_kv(xparam_default).items():
+        shifts = _parse_kv(xparam_default)
+        for name, val in shifts.items():
             if name not in available and name not in self._env_names:
                 raise KeyError(f"xparam_default: unknown parameter {name!r}")
             if name in self._param_order:
                 defaults[self._param_order.index(name)] = val
+            elif adp.reparam(name) is not None:
+                raise ValueError(
+                    f"xparam_default: {name} is not fitted, and its value would be "
+                    f"theta for a fitted parameter but physical for a held one. "
+                    f"Fit it to shift its start."
+                )
             else:
                 # not fitted: pin the held value at the shifted point
                 self._p_base[available.index(name)] = val
@@ -731,11 +746,11 @@ class SCETlibADParamModel(ParamModel):
                     f"to a NON-fitted parameter; it is pinned there, not floated.",
                     flush=True,
                 )
-        if xparam_default and self._reparametrised:
+        in_theta = [n for n in shifts if n in self._reparametrised]
+        if in_theta:
             print(
-                "[SCETlibADParamModel] NB xparam_default for "
-                f"{list(self._reparametrised)} is in THETA units (unit nuisance), "
-                "not physical units.",
+                f"[SCETlibADParamModel] NB xparam_default for {in_theta} is in "
+                "THETA units (unit nuisance), not physical units.",
                 flush=True,
             )
         if xparam_default:
