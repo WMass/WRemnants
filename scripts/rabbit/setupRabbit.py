@@ -838,6 +838,19 @@ def make_parser(parser=None, argv=None):
         action="store_true",
         help="Take alpha_S uncertainty from the MiNNLO event weights (by default it reads it from the theory-correction/helicity-smoothed hist, but requires having run that correction)",
     )
+    for flag, what in [
+        ("mbCorr", "mb variation (replaces the hard-coded MSHT20mbrange correction)"),
+        ("mcCorr", "mc variation (replaces the hard-coded MSHT20mcrange correction)"),
+    ]:
+        parser.add_argument(
+            f"--{flag}",
+            type=str,
+            default=None,
+            help=f"Theory correction (--theoryCorr entry, without '_Corr') for the {what}. "
+            "Must be in the histmaker's --theoryCorr list (a --quarkMassCorr entry cannot be selected). "
+            "It should be renormalised to its own member 0 (renorm=True in theory_corr_weight_map); "
+            "otherwise its member 0 differs from the nominal and the variation carries that difference.",
+        )
     parser.add_argument(
         "--scaleMinnloScale",
         default=1.0,

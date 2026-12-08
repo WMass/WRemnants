@@ -78,10 +78,7 @@ class TheoryHelper(object):
 
         self.datagroups = datagroups
         corr_hists = self.datagroups.args_from_metadata("theoryCorr")
-        if len(corr_hists) > 1 and corr_hists[1].startswith(corr_hists[0] + "_"):
-            self._corr_sep = "_"
-        else:
-            self._corr_sep = ""
+        self._corr_sep = self._stored_corr_sep(corr_hists[0]) if corr_hists else "_"
         self.corr_hist_name = (
             (corr_hists[0] + self._corr_sep + "Corr") if corr_hists else None
         )
@@ -204,6 +201,15 @@ class TheoryHelper(object):
                 self.add_quark_mass_vars()
             except ValueError as e:
                 logger.warning(e)
+
+    def _stored_corr_sep(self, generator):
+        """ "" if only `<generator>Corr` is stored (older files), else "_"."""
+        key = f"{self.datagroups.nominalName}_{generator}_Corr"
+        old_key = key.removesuffix("_Corr") + "Corr"
+        outputs = [r.get("output", {}) for r in self.datagroups.results.values()]
+        if any(old_key in o for o in outputs) and not any(key in o for o in outputs):
+            return ""
+        return "_"
 
     def set_minnlo_unc(self, minnloUnc):
         self.minnlo_unc = minnloUnc
@@ -1068,13 +1074,11 @@ class TheoryHelper(object):
         pdf_hist_ext = None
 
         if self.pdf_from_corr:
-            pdf_corr_hist = f"{self.corr_hist_name.replace(self._corr_sep + 'Corr', self._corr_sep + 'pdfvars' + self._corr_sep + 'Corr')}"
-            if pdf_corr_hist.replace(
-                self._corr_sep + "Corr", ""
-            ) not in self.datagroups.args_from_metadata("theoryCorr"):
+            pdf_corr_hist = self._sidecar_corr_hist("pdfvars")
+            if pdf_corr_hist is None:
                 raise RuntimeError(
-                    f"PDF correction histogram {pdf_corr_hist} not found in metadata. "
-                    "Cannot add PDF uncertainty from corrections!"
+                    f"No pdfvars correction for {self.corr_hist_name} in the theoryCorr "
+                    "metadata. Cannot add PDF uncertainty from corrections!"
                 )
             pdf_hist = pdf_corr_hist
         elif pdfName == "pdfHERAPDF20":
@@ -1153,6 +1157,21 @@ class TheoryHelper(object):
                     **tmp_pdf_args,
                 )
 
+    def _sidecar_corr_hist(self, kind):
+        """The correction hist of the theoryCorr entry `<stem>_<kind>` whose stem is
+        the nominal correction or a prefix of it ending at a "_", e.g.
+        `X_N2LO_pdfas` for the nominal `X_N2LO_adcorr`. None if there is none."""
+        nominal = self.corr_hist_name.removesuffix(self._corr_sep + "Corr")
+        hits = [
+            c
+            for c in self.datagroups.args_from_metadata("theoryCorr")
+            if c.endswith("_" + kind)
+            and (nominal + "_").startswith(c.removesuffix("_" + kind) + "_")
+        ]
+        if len(hits) > 1:
+            raise RuntimeError(f"Several {kind} corrections for {nominal}: {hits}")
+        return hits[0] + self._corr_sep + "Corr" if hits else None
+
     def add_pdf_alphas_variation(
         self,
         noi=False,
@@ -1167,12 +1186,10 @@ class TheoryHelper(object):
         as_range = pdfInfo["alphasRange"]
 
         if self.as_from_corr:
-            asname = f"{self.corr_hist_name.replace(self._corr_sep + 'Corr', self._corr_sep + 'pdfas' + self._corr_sep + 'Corr')}"
+            asname = self._sidecar_corr_hist("pdfas")
             # alphaS from correction histograms only available for some pdf sets,
             # so fall back to CT18Z for other sets
-            if asname.replace(
-                self._corr_sep + "Corr", ""
-            ) not in self.datagroups.args_from_metadata("theoryCorr"):
+            if asname is None:
                 if self._corr_sep == "_":
                     asname = "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfas_Corr"
                 else:
@@ -1330,11 +1347,19 @@ class TheoryHelper(object):
 
         corrs_oldnp = ["scetlib_dyturboMSHT20mcrange", "scetlib_dyturboMSHT20mcrange"]
         corrs_newnp = [
-            "scetlib_dyturbo_LatticeNP_MSHT20mbrange_N3p0LL_N2LO_pdfvars",
-            "scetlib_dyturbo_LatticeNP_MSHT20mcrange_N3p0LL_N2LO_pdfvars",
+            self.args.mbCorr
+            or "scetlib_dyturbo_LatticeNP_MSHT20mbrange_N3p0LL_N2LO_pdfvars",
+            self.args.mcCorr
+            or "scetlib_dyturbo_LatticeNP_MSHT20mcrange_N3p0LL_N2LO_pdfvars",
         ]
         has_old_corrs = all(corr in theory_corrs for corr in corrs_oldnp)
         has_new_corrs = all(corr in theory_corrs for corr in corrs_newnp)
+        if (self.args.mbCorr or self.args.mcCorr) and not has_new_corrs:
+            missing = [corr for corr in corrs_newnp if corr not in theory_corrs]
+            raise ValueError(
+                f"--mbCorr/--mcCorr: {missing} not found in the theoryCorr metadata. "
+                "Cannot add the mb(c) mass uncertainty!"
+            )
 
         from_minnlo = not (has_new_corrs or (has_old_corrs and "msht20" in pdfs[0]))
 
@@ -1365,7 +1390,8 @@ class TheoryHelper(object):
                 bhist = "pdfMSHT20mbrange"
         elif has_new_corrs:
             if self.use_hels("PDFquarkMass"):
-                bhist = "scetlib_dyturbo_LatticeNP_MSHT20mbrange_N3p0LL_N2LO_pdfvars_CorrByHelicity"
+                bhist = f"{corrs_newnp[0]}_CorrByHelicity"
+                chist = f"{corrs_newnp[1]}_CorrByHelicity"
             else:
                 raise ValueError(
                     "Taking the mb variations from a new-NP theory correction is only supported when done via helicities."
@@ -1385,7 +1411,7 @@ class TheoryHelper(object):
         )
 
         self.datagroups.addSystematic(
-            bhist.replace("brange", "crange"),
+            chist if has_new_corrs else bhist.replace("brange", "crange"),
             processes=self.samples,
             systAxes=[syst_ax],
             symmetrize=self.pdf_symmetrize,
