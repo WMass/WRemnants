@@ -491,17 +491,20 @@ def numpy_relu2(x):
     return np.maximum(0.0, x) ** 2
 
 
-def resolve_wall_inputs(indata, ymax=None):
-    """What the wall reads from the card: the two forms, the |Y| endpoint, the
-    lambda names, and the card's theta -> physical map and anchor per lambda."""
+def _corr_entry(indata):
     entry = corr_config_from_meta(getattr(indata, "metadata", None) or {})
     if entry is None:
         raise ValueError(
             f"np_damping_wall: the card records no theory-correction config "
             f"({CORR_CONFIG_META_KEY})"
         )
-    cfg = entry["config"]
-    np_model, np_model_nu = forms_from_corr_config(cfg)
+    return entry
+
+
+def _card_forms_and_reach(indata, ymax=None):
+    """The card's NP forms, |Y| endpoint (and its source) and lambda names."""
+    entry = _corr_entry(indata)
+    np_model, np_model_nu = forms_from_corr_config(entry["config"])
     if ymax is None:
         y, y_source = _binding_absY(indata)
     else:
@@ -514,9 +517,20 @@ def resolve_wall_inputs(indata, ymax=None):
         ymax=y,
         ymax_source=y_source,
         names=names,
-        specs={n: physical_spec(cfg, n) for n in names},
-        anchors={n: adp.corr_anchor_value(cfg, n) for n in names},
     )
+
+
+def resolve_wall_inputs(indata, ymax=None):
+    """What the wall reads from the card: the two forms, the |Y| endpoint, the
+    lambda names, and the card's theta -> physical map and anchor per lambda."""
+    inputs = _card_forms_and_reach(indata, ymax)
+    cfg = _corr_entry(indata)["config"]
+    names = inputs["names"]
+    return {
+        **inputs,
+        "specs": {n: physical_spec(cfg, n) for n in names},
+        "anchors": {n: adp.corr_anchor_value(cfg, n) for n in names},
+    }
 
 
 def _make_mapping_class():
@@ -577,18 +591,11 @@ def _make_regularizer_class():
             self.dtype = dtype
             self.indata = mapping.indata
             self.margin = _parse_margin(getattr(mapping, "margin", NP_DAMPING_MARGIN))
-            self.inputs = resolve_wall_inputs(
-                self.indata, ymax=getattr(mapping, "ymax", None)
+            self.smallb = bool(getattr(mapping, "smallb", True))
+            self.inputs = _card_forms_and_reach(
+                self.indata, getattr(mapping, "ymax", None)
             )
-            linf_ref = self.inputs["anchors"].get("lambda_inf")
-            self.conditions = damping_conditions(
-                self.inputs["np_model"],
-                self.inputs["np_model_nu"],
-                self.inputs["ymax"],
-                smallb=bool(getattr(mapping, "smallb", True)),
-                margin=self.margin,
-                lambda_inf_ref=1.0 if linf_ref is None else float(linf_ref),
-            )
+            self.conditions = []
             self._idx, self._held, self._slot, self._frozen = {}, {}, {}, set()
             self._active, self._outer = [], []
             self._relu2_tf = lambda x: tf.square(
@@ -633,8 +640,10 @@ def _make_regularizer_class():
                 raise ValueError(
                     f"NPDampingWall: {missing} are not parameters of the SCETlib model"
                 )
+            # the model's vector at its start: held values, and lambda_inf for
+            # the ramp widths
             full0 = self._sub.scetlib_full_vector_tf(
-                tf.zeros([len(sub_names)], dtype=tf.float64)
+                tf.cast(self._sub.xparamdefault, tf.float64)
             ).numpy()
             self._idx, self._held, self._slot = {}, {}, {}
             for n in self.inputs["names"]:
@@ -647,6 +656,14 @@ def _make_regularizer_class():
             frozen_names = set(names[np.asarray(frozen_pos, dtype=int)])
             self._frozen = {n for n in self._idx if n in frozen_names}
 
+            self.conditions = damping_conditions(
+                self.inputs["np_model"],
+                self.inputs["np_model_nu"],
+                self.inputs["ymax"],
+                smallb=self.smallb,
+                margin=self.margin,
+                lambda_inf_ref=float(full0[slots["lambda_inf"]]),
+            )
             conditions = [
                 reduce_interior(c, self._held, self._frozen, tf)
                 for c in self.conditions

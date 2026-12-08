@@ -58,7 +58,11 @@ def fake_indata(np_model="tanh_2", np_model_nu="tanh_2", **card):
         npsec["lambda6"] = "0.1"
     if np_model_nu == "tanh_6":
         npsec["lambda6_nu"] = "0.1"
-    npsec.update({k: str(v) for k, v in card.items()})
+    for k, v in card.items():  # None drops the key
+        if v is None:
+            npsec.pop(k, None)
+        else:
+            npsec[k] = str(v)
     axis = types.SimpleNamespace(
         name="absYVGen",
         edges=np.array([0, 0.15, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5, 1.8, 2, 2.5]),
@@ -84,6 +88,9 @@ def stub_model(indata, fit_params, xparam_default=None, anchor_override=None):
 
     cfg = indata.metadata["scetlib_corr_config"]["Z"]["config"]
     lams = [k for k in cfg["Nonperturbative"] if k.startswith(("lambda", "delta"))]
+    lams += [
+        n for n in (anchor_override or {}) if n not in lams + ["alphaS", "pdfEig0"]
+    ]
     m = SCETlibADParamModel.__new__(SCETlibADParamModel)
     m.indata = indata
     m.rabbit_names = ["alphaS"] + lams + ["pdfEig0"]
@@ -92,6 +99,7 @@ def stub_model(indata, fit_params, xparam_default=None, anchor_override=None):
     anchor.update(anchor_override or {})
     m._anchor = np.array([anchor[n] for n in m.rabbit_names], dtype=np.float64)
     m._env_spec = None
+    m._qed_selected = ()  # a cache without QED order steps
     m.pdf_coeff_scale = 1.0
     fit = [n for n in fit_params if n in m.rabbit_names]
     with contextlib.redirect_stdout(io.StringIO()):
@@ -372,11 +380,12 @@ def main():
                 f"[{tag}] CS discriminant alone violated: relu^2 of it",
                 np.isclose(tf_pen(w6, th), 4e-3**2, rtol=1e-9),
             )
+        card6 = W.resolve_wall_inputs(ind)
         rng6 = np.random.default_rng(6)
         for trial in range(4):
             th = rng6.normal(scale=1.5, size=len(parms))
             v = {
-                n: float(W.physical_from_theta(w6.inputs["specs"][n], th[idx[n]]))
+                n: float(W.physical_from_theta(card6["specs"][n], th[idx[n]]))
                 for n in w6._idx
             }
             v.update(w6._held)
@@ -395,9 +404,9 @@ def main():
             )
 
     # ---- 7. the lambdas are the model's
-    # a held lambda4_nu pinned at -0.1 by xparam_default (the card says 0)
+    # a held lambda4_nu at -0.1 by anchor_override (the card says 0)
     indA = fake_indata()
-    mA = stub_model(indA, fit7[:5] + ["pdfEig0"], xparam_default="lambda4_nu=-0.1")
+    mA = stub_model(indA, fit7[:5] + ["pdfEig0"], anchor_override={"lambda4_nu": -0.1})
     fullA = mA.scetlib_full_vector_tf(tf.zeros(len(mA.params), tf.float64)).numpy()
     check(
         "[A] the model evaluates lambda4_nu = -0.1",
@@ -652,6 +661,46 @@ def main():
         and np.isclose(hE[iE], 0.5, rtol=1e-12),
         f"g {gE[iE]!r}, h {hE[iE]!r}",
     )
+
+    # F. the card's theta -> physical map is not needed: a lambda the card
+    # lacks, supplied by anchor_override, arms the wall and the constraints
+    indF = fake_indata("tanh_2", "tanh_6", lambda6_nu=None)
+    mF = stub_model(indF, fit7 + ["lambda6_nu"], anchor_override={"lambda6_nu": 0.1})
+    for what, arm in (
+        ("wall", lambda: arm_wall(indF, mF)),
+        ("constraints", lambda: domain(indF, mF, "margin=0")),
+    ):
+        try:
+            arm()
+            check(f"[F] lambda6_nu from anchor_override only: {what} arms", True)
+        except Exception as e:  # noqa: BLE001
+            check(
+                f"[F] lambda6_nu from anchor_override only: {what} arms", False, repr(e)
+            )
+    check(
+        "[F] resolve_wall_inputs (other callers) still returns the card map",
+        "specs" in W.resolve_wall_inputs(fake_indata()),
+    )
+    # the ramp widths use the model's lambda_inf (card 1, model 2)
+    cubic = "3*lambda_inf^2*lambda4 + L2^3 >= 0 at |Y|=2.5 (TMD large-b)"
+    want = 1e-3 / (2 * 12.6**4 / (3 * 2.0**2))
+    for how, kw in (
+        ("anchor_override", dict(anchor_override={"lambda_inf": 2.0})),
+        ("xparam_default", dict(xparam_default="lambda_inf=2")),
+    ):
+        indG = fake_indata()
+        try:
+            wG, _ = arm_wall(indG, stub_model(indG, fit7, **kw))
+            cG = [c for c in wG._active if c.label == cubic][0]
+            got = W.NP_WALL_C2_DELTA / cG.scale
+            ok = np.isclose(got, want, rtol=1e-12)
+        except Exception as e:  # noqa: BLE001
+            got, ok = repr(e), False
+        check(
+            f"[F] lambda_inf = 2 by {how}: cubic ramp width from the model",
+            ok,
+            f"{got}",
+        )
 
     print(f"\n{len(FAIL)} failure(s)" + (f": {FAIL}" if FAIL else ""))
     return 1 if FAIL else 0
