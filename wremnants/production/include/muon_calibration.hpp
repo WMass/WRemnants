@@ -8,6 +8,7 @@
 #include <TRandom3.h>
 #include <TTree.h>
 #include <algorithm>
+#include <array>
 #include <eigen3/Eigen/Dense>
 #include <fstream>
 #include <math.h>
@@ -1183,7 +1184,22 @@ public:
       : base_t(helper),
         hvar_(std::make_shared<const HISTVAR>(std::move(hvar))) {}
 
+  // Exact first-order weight of a change of the smearing variance,
+  // delta(pt) = sigmasqvar(pt) - sigmasqnom(pt). Adding a Gaussian smearing of
+  // variance D(q) = delta(pt(q)) q^2 to q = qop_reco / qop_gen changes the
+  // response density f by 1/2 (D f)'', so the weight is
+  //   w = 1 + [D'' f + 2 D' f' + D f''] / (2 f)
+  //     = 1 + delta T + pt delta' (-1 - q f'/f) + pt^2 delta'' / 2,
+  // with T = (q^2 f)'' / (2 f) the response of the spline model to a relative
+  // smearing (dweightdsigmasq qop_gen^2) and q f'/f = -dweightdscale qop_reco.
+  // The weight 1 + delta q^2 T used before agrees with it only for
+  // delta ~ pt^2, up to terms of relative order sigma; for the other terms of
+  // the resolution model it changes the yield and shifts the mean of the
+  // response.
   out_tensor_t operator()(const RVec<float> &pts, const RVec<float> &etas,
+                          const RVec<int> &charges, const RVec<float> &genPts,
+                          const RVec<float> &genEtas,
+                          const RVec<int> &genCharges,
                           const RVec<std::pair<double, double>> &weights,
                           const double nominal_weight = 1.0) const {
 
@@ -1191,40 +1207,32 @@ public:
     res.setConstant(nominal_weight);
 
     for (size_t i = 0; i < pts.size(); i++) {
-      const float pt = pts[i];
-      const float eta = etas[i];
+      const double dweightdscale = weights[i].first;
       const double dweightdsigmasq = weights[i].second;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      if (dweightdscale == 0. && dweightdsigmasq == 0.) {
+        continue;
+      }
 
-      const double p = pt * std::cosh(eta);
-      const double qopsq = 1. / p / p;
+      const double pt = pts[i];
+      const float eta = etas[i];
 
-      auto const &resolution_parms =
-          narf::get_value(base_t::hist(), eta).data();
+      const double qop = charges[i] / (pt * std::cosh(eta));
+      const double qopgen =
+          genCharges[i] / (double(genPts[i]) * std::cosh(genEtas[i]));
 
-      const std::size_t idatamc = 0;
-      const double anom = resolution_parms(0, idatamc);
-      const double cnom = resolution_parms(1, idatamc);
-      const double bnom = resolution_parms(2, idatamc);
-      const double dnom = resolution_parms(3, idatamc);
+      // T = (q^2 f)'' / (2 f) and -(1 + q f'/f)
+      const double tsig = dweightdsigmasq * qopgen * qopgen;
+      const double mscale = dweightdscale * qop - 1.;
 
-      const double sigmasqnom =
-          anom + cnom * pt * pt + bnom / (1. + dnom / pt / pt);
-
-      auto const &resolution_parms_var = narf::get_value(*hvar_, eta).data();
+      const auto delta = sigmasq_variation(pt, eta);
 
       out_tensor_t iweight;
       for (std::size_t ivar = 0; ivar < NVar; ++ivar) {
-        const double avar = resolution_parms_var(0, ivar);
-        const double cvar = resolution_parms_var(1, ivar);
-        const double bvar = resolution_parms_var(2, ivar);
-        const double dvar = resolution_parms_var(3, ivar);
-
-        const double sigmasqvar =
-            avar + cvar * pt * pt + bvar / (1. + dvar / pt / pt);
-
-        const double dsigmarelsq = sigmasqvar - sigmasqnom;
-        ;
-        iweight(ivar) = 1. + dweightdsigmasq * dsigmarelsq * qopsq;
+        iweight(ivar) = 1. + delta[0](ivar) * tsig +
+                        pt * delta[1](ivar) * mscale +
+                        0.5 * pt * pt * delta[2](ivar);
       }
 
       const out_tensor_t iweight_clamped = wrem::clip_tensor(iweight, 10.);
@@ -1232,6 +1240,43 @@ public:
       res *= iweight_clamped;
     }
     return res;
+  }
+
+  // delta(pt) = sigmasqvar(pt) - sigmasqnom(pt) of every variation and its
+  // first two derivatives with respect to pt
+  std::array<out_tensor_t, 3> sigmasq_variation(const double pt,
+                                                const float eta) const {
+    auto const &resolution_parms = narf::get_value(base_t::hist(), eta).data();
+
+    const std::size_t idatamc = 0;
+    const auto signom = sigmasq_derivatives(
+        resolution_parms(0, idatamc), resolution_parms(1, idatamc),
+        resolution_parms(2, idatamc), resolution_parms(3, idatamc), pt);
+
+    auto const &resolution_parms_var = narf::get_value(*hvar_, eta).data();
+
+    std::array<out_tensor_t, 3> res;
+    for (std::size_t ivar = 0; ivar < NVar; ++ivar) {
+      const auto sigvar = sigmasq_derivatives(
+          resolution_parms_var(0, ivar), resolution_parms_var(1, ivar),
+          resolution_parms_var(2, ivar), resolution_parms_var(3, ivar), pt);
+      for (std::size_t k = 0; k < 3; ++k) {
+        res[k](ivar) = sigvar[k] - signom[k];
+      }
+    }
+    return res;
+  }
+
+  // sigma_rel^2(pt) = a + c pt^2 + b / (1 + d / pt^2) and its first two
+  // derivatives with respect to pt
+  static std::array<double, 3>
+  sigmasq_derivatives(const double a, const double c, const double b,
+                      const double d, const double pt) {
+    const double pt2 = pt * pt;
+    const double den = pt2 + d;
+    return {a + c * pt2 + b * pt2 / den,
+            2. * c * pt + 2. * b * d * pt / (den * den),
+            2. * c + 2. * b * d * (d - 3. * pt2) / (den * den * den)};
   }
 
 private:
@@ -1248,7 +1293,10 @@ template <typename T> double test_smearing_uncertainty_helper(const T &helper) {
   response_weights.emplace_back(1e-3, 1e-3);
   response_weights.emplace_back(1e-3, 1e-3);
 
-  auto const res = helper(pts, etas, response_weights, 1.0);
+  RVec<int> charges = {1, -1, 1};
+
+  auto const res =
+      helper(pts, etas, charges, pts, etas, charges, response_weights, 1.0);
 
   return res(0);
 }
