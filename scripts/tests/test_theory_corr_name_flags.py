@@ -5,6 +5,7 @@ addSystematic calls.
     pytest scripts/tests/test_theory_corr_name_flags.py
 """
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -92,14 +93,29 @@ def test_quark_mass_flag_without_new_corrs_raises():
     # a flag set but the new-corr path not taken raises instead of using MiNNLO
     pdfs = ["ct18z", "msht20mcrange_renorm", "msht20mbrange_renorm"]
     for corrs, flags, missing in [
-        ([NOMINAL, MB, MC], dict(mbCorr="nope", mcCorr=MC), "nope"),
-        ([NOMINAL, MB, MC], dict(mbCorr=MB, mcCorr="nope"), "nope"),
-        ([NOMINAL, NEWNP_MB, NEWNP_MC], dict(mbCorr="nope"), "nope"),
-        ([NOMINAL, MB, MC], dict(mbCorr=MB), NEWNP_MC),
+        ([NOMINAL, MB, MC], dict(mbCorr="nope", mcCorr=MC), "nope (--mbCorr)"),
+        ([NOMINAL, MB, MC], dict(mbCorr=MB, mcCorr="nope"), "nope (--mcCorr)"),
+        ([NOMINAL, NEWNP_MB, NEWNP_MC], dict(mbCorr="nope"), "nope (--mbCorr)"),
+        ([NOMINAL, MB, MC], dict(mbCorr=MB), f"{NEWNP_MC} (--mcCorr default)"),
     ]:
         th, _ = make_helper(corrs, pdfs, **flags)
-        with pytest.raises(ValueError, match=missing):
+        with pytest.raises(RuntimeError, match=re.escape(missing)):
             th.add_quark_mass_vars()
+
+
+def test_quark_mass_flag_raise_reaches_add_all_theory_unc():
+    pdfs = ["ct18z", "msht20mcrange_renorm", "msht20mbrange_renorm"]
+    th, _ = make_helper([NOMINAL, MB, MC], pdfs, mbCorr=MB)
+    for name in (
+        "add_nonpert_unc",
+        "add_resum_unc",
+        "add_fixed_order_unc",
+        "add_helicity_shower_kt_uncertainty",
+        "add_pdf_uncertainty",
+    ):
+        setattr(th, name, lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="--mcCorr default"):
+        th.add_all_theory_unc()
 
 
 def test_quark_mass_old_np_needs_mb_and_mc():

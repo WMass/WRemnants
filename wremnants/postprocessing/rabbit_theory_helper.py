@@ -1355,9 +1355,17 @@ class TheoryHelper(object):
         has_old_corrs = all(corr in theory_corrs for corr in corrs_oldnp)
         has_new_corrs = all(corr in theory_corrs for corr in corrs_newnp)
         if (self.args.mbCorr or self.args.mcCorr) and not has_new_corrs:
-            missing = [corr for corr in corrs_newnp if corr not in theory_corrs]
-            raise ValueError(
-                f"--mbCorr/--mcCorr: {missing} not found in the theoryCorr metadata. "
+            missing = [
+                f"{corr} ({flag}{'' if given else ' default'})"
+                for corr, flag, given in zip(
+                    corrs_newnp,
+                    ("--mbCorr", "--mcCorr"),
+                    (self.args.mbCorr, self.args.mcCorr),
+                )
+                if corr not in theory_corrs
+            ]
+            raise RuntimeError(
+                f"Not in the theoryCorr metadata: {', '.join(missing)}. "
                 "Cannot add the mb(c) mass uncertainty!"
             )
 
