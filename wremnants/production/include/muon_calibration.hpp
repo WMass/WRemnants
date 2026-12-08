@@ -530,6 +530,20 @@ double calculateQopUnc(float pt, float eta, int charge, double AUnc,
   return calculateQopUnc(eta, charge, kUnc);
 }
 
+// Derivative of the variation above with respect to qop at fixed eta and
+// charge: d(delta_qop)/d(qop) = d(delta_k)/dk = AUnc - 2 eUnc k (the M term is
+// a constant shift and does not contribute). This is the Jacobian term of the
+// first-order weight of the transformation qop -> qop + delta_qop(qop) for a
+// muon with response density f,
+//   w = f(qop - delta_qop) (1 - d(delta_qop)/d(qop)) / f(qop)
+//     = 1 - delta_qop f'/f - d(delta_qop)/d(qop).
+// Without it the weights move the response but do not conserve the number of
+// muons: the mean weight is 1 + AUnc instead of 1 for a multiplicative scale.
+double calculateQopUncDerivative(float pt, double AUnc, double eUnc) {
+  const double k = 1. / pt;
+  return AUnc - 2. * eUnc * k;
+}
+
 Eigen::TensorFixedSize<double, Eigen::Sizes<2>>
 calculateSmearingWeightsDownUp(double genQop, double recoQop, double recoQopUnc,
                                double sigma2Qop) {
@@ -1290,6 +1304,7 @@ public:
       const double dweightdqop = response_weights[i].first;
       const auto &params = get_tensor(recEta);
       out_tensor_t delta_qop;
+      out_tensor_t jacobian;
 
       for (std::ptrdiff_t ivar = 0; ivar < nUnc; ++ivar) {
         const double AUnc = params(0, ivar);
@@ -1297,13 +1312,18 @@ public:
         const double MUnc = params(2, ivar);
         double recoQopUnc =
             calculateQopUnc(recPt, recEta, recCharge, AUnc, eUnc, MUnc);
+        const double recoQopUncDerivative =
+            calculateQopUncDerivative(recPt, AUnc, eUnc);
         for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
           const double dir = idownup == 0 ? -1. : 1.;
           delta_qop(ivar, idownup) = recoQopUnc * dir;
+          jacobian(ivar, idownup) = recoQopUncDerivative * dir;
         }
       }
 
-      const out_tensor_t alt_weights = dweightdqop * delta_qop + 1.;
+      // first-order weight of qop -> qop + delta_qop(qop) including the
+      // Jacobian term, see calculateQopUncDerivative
+      const out_tensor_t alt_weights = dweightdqop * delta_qop + 1. - jacobian;
       const out_tensor_t alt_weights_clamped =
           wrem::clip_tensor(alt_weights, 10.);
 
@@ -1357,6 +1377,7 @@ public:
       const double &dweightdqop = response_weights[i].first;
 
       out_tensor_chip_t delta_qop;
+      out_tensor_chip_t jacobian;
 
       const unsigned int iEta =
           std::clamp(correctionHist_->template axis<0>().index(recEtas[i]), 0,
@@ -1364,14 +1385,19 @@ public:
       const auto &params = correctionHist_->at(iEta).data();
       double recoK = 1.0 / recPts[i];
       double recoKUnc = 0.0;
+      // d(recoKUnc)/d(recoK): the Jacobian term of the weight, see
+      // calculateQopUncDerivative
+      double recoKUncDerivative = 0.0;
       enum calVarFlagsScheme { AFlag = 1, eFlag = 2, MFlag = 4 };
       if (calVarFlags & AFlag) {
         const double AUnc = params(0);
         recoKUnc += AUnc * recoK;
+        recoKUncDerivative += AUnc;
       }
       if (calVarFlags & eFlag) {
         const double eUnc = params(1);
         recoKUnc += -1.0 * eUnc * recoK * recoK;
+        recoKUncDerivative += -2.0 * eUnc * recoK;
       }
       if (calVarFlags & MFlag) {
         const double MUnc = params(2);
@@ -1383,9 +1409,11 @@ public:
       for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
         const double dir = idownup == 0 ? -1. : 1.;
         delta_qop(idownup) = recoQopUnc * dir;
+        jacobian(idownup) = recoKUncDerivative * dir;
       }
 
-      const out_tensor_chip_t alt_weights = dweightdqop * delta_qop + 1.;
+      const out_tensor_chip_t alt_weights =
+          dweightdqop * delta_qop + 1. - jacobian;
       const out_tensor_chip_t alt_weights_clamped =
           wrem::clip_tensor(alt_weights, 10.);
 
@@ -1441,6 +1469,7 @@ public:
       const double &dweightdqop = response_weights[i].first;
 
       out_tensor_t delta_qop;
+      out_tensor_t jacobian;
 
       const unsigned int iEta =
           std::clamp(correctionHist_->template axis<0>().index(recEtas[i]), 0,
@@ -1448,14 +1477,19 @@ public:
       const auto &params = correctionHist_->at(iEta).data();
       double recoK = 1.0 / recPts[i];
       double recoKUnc = 0.0;
+      // d(recoKUnc)/d(recoK): the Jacobian term of the weight, see
+      // calculateQopUncDerivative
+      double recoKUncDerivative = 0.0;
       enum calVarFlagsScheme { AFlag = 1, eFlag = 2, MFlag = 4 };
       if (calVarFlags & AFlag) {
         const double AUnc = params(0);
         recoKUnc += AUnc * recoK;
+        recoKUncDerivative += AUnc;
       }
       if (calVarFlags & eFlag) {
         const double eUnc = params(1);
         recoKUnc += -1.0 * eUnc * recoK * recoK;
+        recoKUncDerivative += -2.0 * eUnc * recoK;
       }
       if (calVarFlags & MFlag) {
         const double MUnc = params(2);
@@ -1467,9 +1501,10 @@ public:
       for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
         const double dir = idownup == 0 ? -1. : 1.;
         delta_qop(idownup) = recoQopUnc * dir;
+        jacobian(idownup) = recoKUncDerivative * dir;
       }
 
-      const out_tensor_t alt_weights = dweightdqop * delta_qop + 1.;
+      const out_tensor_t alt_weights = dweightdqop * delta_qop + 1. - jacobian;
       const out_tensor_t alt_weights_clamped =
           wrem::clip_tensor(alt_weights, 10.);
 
@@ -1521,6 +1556,7 @@ public:
       const double &dweightdqop = response_weights[i].first;
 
       out_tensor_chip_t delta_qop;
+      out_tensor_chip_t jacobian;
 
       const unsigned int iEta =
           std::clamp(correctionHist_->template axis<0>().index(recEtas[i]), 0,
@@ -1536,9 +1572,12 @@ public:
       for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
         const double dir = idownup == 0 ? -1. : 1.;
         delta_qop(idownup) = recoQopUnc * dir;
+        // d(recoKUnc)/d(recoK) inside the pT bin, see calculateQopUncDerivative
+        jacobian(idownup) = (nonClosure - 1) * dir;
       }
 
-      const out_tensor_chip_t alt_weights = dweightdqop * delta_qop + 1.;
+      const out_tensor_chip_t alt_weights =
+          dweightdqop * delta_qop + 1. - jacobian;
       const out_tensor_chip_t alt_weights_clamped =
           wrem::clip_tensor(alt_weights, 10.);
 
@@ -1719,9 +1758,10 @@ public:
 
       const double qop = charge / pt / std::cosh(eta);
 
-      // ``sigmarel_ * qop`` is signed (qop is negative for q<0); std::normal_distribution
-      // requires stddev > 0. Sigmarel == 0 (legitimate "no smearing") collapses
-      // to a δ-function -- pass pt through unchanged in that case.
+      // ``sigmarel_ * qop`` is signed (qop is negative for q<0);
+      // std::normal_distribution requires stddev > 0. Sigmarel == 0 (legitimate
+      // "no smearing") collapses to a δ-function -- pass pt through unchanged
+      // in that case.
       const double dsigma = std::abs(sigmarel_ * qop);
 
       if (dsigma > 0.) {
@@ -1825,7 +1865,9 @@ public:
 
       const double dmu = scalerel_ * qop;
 
-      const double dweight = dweightdmu * dmu;
+      // first-order weight of qop -> (1 + scalerel) qop including the
+      // Jacobian term, see calculateQopUncDerivative
+      const double dweight = dweightdmu * dmu - scalerel_;
       const double iweight = std::clamp(1. + dweight, -10., 10.);
       res *= iweight;
     }
