@@ -499,7 +499,9 @@ def add_resolution_uncertainty(
 
     # The ONNX-backed helper needs the full gen-matched (reco/gen
     # pt/η/φ/charge) tuple plus muon_source for the network's y/c.
-    # The analytic helper keeps its compact (recoPt, recoEta,
+    # The parametrized spline helper needs the reco charge and the gen
+    # pt/η/charge in addition to the response weights (exact first-order
+    # weights); the binned helper keeps the compact (recoPt, recoEta,
     # response_weight) signature. Routing is by C++ class so it stays
     # in sync with the helper type itself rather than a separate marker.
     if _is_onnx_reweight_helper(smearing_uncertainty_helper):
