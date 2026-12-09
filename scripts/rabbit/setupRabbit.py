@@ -177,6 +177,9 @@ def make_subparsers(parser, argv=None):
     )
 
     tmpKnownArgs, _ = parser.parse_known_args(argv)
+    if "wwidth" in tmpKnownArgs.noi:
+        parser.set_defaults(widthVariationW=["48", "36"])
+
     subparserName = tmpKnownArgs.analysisMode
     if subparserName is None:
         return parser
@@ -609,8 +612,8 @@ def make_parser(parser=None, argv=None):
     parser.add_argument(
         "--fitresultResult",
         type=str,
-        default="asimov",
-        help="Use fit result from this file (e.g. for making a theory fit).",
+        default=None,
+        help="Select a named result in --fitresult. Defaults to the data result with --realData and the Asimov result otherwise.",
     )
     parser.add_argument(
         "--fakerateAxes",
@@ -838,6 +841,20 @@ def make_parser(parser=None, argv=None):
         action="store_true",
         help="Take alpha_S uncertainty from the MiNNLO event weights (by default it reads it from the theory-correction/helicity-smoothed hist, but requires having run that correction)",
     )
+    for flag, what in [
+        ("mbCorr", "mb variation (replaces the hard-coded MSHT20mbrange correction)"),
+        ("mcCorr", "mc variation (replaces the hard-coded MSHT20mcrange correction)"),
+    ]:
+        parser.add_argument(
+            f"--{flag}",
+            type=str,
+            default=None,
+            help=f"Theory correction (--theoryCorr entry, without '_Corr') for the {what}. "
+            "Must be in the histmaker's --theoryCorr list (a --quarkMassCorr entry cannot be selected). "
+            "It should be renormalised to its own member 0 (renorm=True in theory_corr_weight_map); "
+            "otherwise its member 0 differs from the nominal and the variation carries that difference. "
+            "Only helicity-smoothed corrections (a stored <name>_CorrByHelicity) can be selected.",
+        )
     parser.add_argument(
         "--scaleMinnloScale",
         default=1.0,
@@ -1199,6 +1216,26 @@ def make_parser(parser=None, argv=None):
         help="scaling of bin by bin statistical uncertainty for Z-dilepton analysis",
     )
     parser.add_argument(
+        "--mcStatFolds",
+        type=int,
+        nargs="?",
+        const=-1,
+        default=0,
+        help="Write the MC-stat fold templates of the simulated processes, from the "
+        "histograms with a fold axis (histmaker --mcStatFolds k), for the "
+        "two-half / k-fold MC-stat de-biasing in rabbit (--mcStatDebias kfold). "
+        "Without a value all k folds are written. With a value m (a divisor of k) "
+        "the folds are merged into m folds of k/m consecutive folds each, so fits "
+        "with fewer folds can be made from the same histograms; for even m the "
+        "halves of the de-biased objective stay those of the k folds. The "
+        "systematic variations are written per fold too (split logk), so that "
+        "their template noise is de-biased as well. A variation is shared across "
+        "the folds if its histograms have no folds, if its folds do not sum to "
+        "the variation (a non-linear operation on the way), or if rabbit does not "
+        "support its symmetrization with folds. Data-driven processes (fakes) are "
+        "written without folds.",
+    )
+    parser.add_argument(
         "--angularCoeffs",
         action="store_true",
         help="convert helicity cross sections to angular coefficients",
@@ -1363,6 +1400,9 @@ def setup(
 
     datagroups.fit_axes = fitvar
     datagroups.channel = channel
+    # MC-stat fold templates (two-half / k-fold de-biasing in rabbit), not for the
+    # masked gen-level channels
+    datagroups.mcStatFolds = 0 if datagroups.xnorm else args.mcStatFolds
 
     # older histmakers stored the open ended ABCD regions in the overflow bins, which
     # can not be used in the fit, turn them into explicit bins with an infinite outer edge
@@ -1908,6 +1948,10 @@ def setup(
         masked_flow_axes = []
 
     if args.correlateSignalMCstat and datagroups.xnorm:
+        if args.mcStatFolds:
+            raise NotImplementedError(
+                "--mcStatFolds is not supported with --correlateSignalMCstat"
+            )
         rabbit_helpers.add_nominal_with_correlated_BinByBinStat(
             datagroups,
             wmass,
@@ -3631,10 +3675,6 @@ if __name__ == "__main__":
     args.fakeEstimation = default_fake_estimation(args)
     logger.info(f"Fake estimation mode: {args.fakeEstimation}")
 
-    if "wwidth" in args.noi:
-        parser = parsing.set_parser_default(parser, "widthVariationW", ["48", "36"])
-        args = parser.parse_args()
-
     isUnfolding = args.analysisMode == "unfolding"
     isTheoryAgnostic = args.analysisMode in [
         "theoryAgnosticNormVar",
@@ -3696,10 +3736,9 @@ if __name__ == "__main__":
                 "Theoryfit for more than one channels is currently experimental"
             )
 
-        if args.fitresultResult is not None:
-            result_key = None if args.realData else "asimov"
-        else:
-            result_key = args.fitresultResult
+        result_key = args.fitresultResult
+        if result_key is None and not args.realData:
+            result_key = "asimov"
 
         fitresult, fitresult_meta = rabbit.io_tools.get_fitresult(
             args.fitresult[0], meta=True, result=result_key
@@ -3763,6 +3802,7 @@ if __name__ == "__main__":
             fitresult_data=fitresult_data,
             unfolding_scalemap=unfolding_scalemap,
         )
+        datagroups.logMCStatFoldSummary()
 
         if args.addBSMMixing is not None:
             # add masked channel for SM inclusive cross section with BSM variation

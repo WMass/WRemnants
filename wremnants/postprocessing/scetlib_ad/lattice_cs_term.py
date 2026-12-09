@@ -30,6 +30,10 @@ p. It then constrains only those two (exactly zero derivatives in alpha_s and th
 TNPs) and depends on public parameters only. pert=live evaluates the kernel at p; its
 load-time reference is the anchor.
 
+Heavy quarks: with heavy-quark mass terms in SCETlib's CS kernel, pert=frozen asks
+gamma_nu_points for the massless kernel (massless_hq), since the mass corrections enter
+the collider prediction only, like alpha_s and the CS TNPs. pert=live stays refused.
+
 rabbit multiplies every regularizer penalty by exp(2 tau) (--regularizationStrength);
 the term divides it out with the live ``fitter.tau`` found on the call stack. Without a
 fitter there (offline use via ``param_model_override``) ``tau=`` must be given, else
@@ -54,7 +58,6 @@ overrides. Requires SCETlib with ``DrellYan.gamma_nu_points`` (scetlib-cms branc
 gamma-nu-points).
 """
 
-import inspect
 import os
 
 import numpy as np
@@ -146,6 +149,12 @@ def frozen_reference(names, p_anchor, alphas_frozen):
     return p
 
 
+def _supports_massless_hq(sing):
+    """Whether this SCETlib build's gamma_nu_points takes massless_hq. Builds without it have no heavy-quark refusal
+    either: they return the massless kernel whatever the heavy-quark settings."""
+    return "massless_hq" in (getattr(type(sing).gamma_nu_points, "__doc__", None) or "")
+
+
 def _import_gamma_nu_tf():
     try:
         from scetlib_tf import ScetlibGammaNuTF
@@ -199,6 +208,7 @@ class LatticeCSNativeCore:
         require_rules=True,
         nf_switch=None,
         nf_scheme=DEFAULT_NF_SCHEME,
+        massless_hq=False,
     ):
         data = resolve_data_path(data)
         ScetlibGammaNuTF = _import_gamma_nu_tf()
@@ -213,7 +223,12 @@ class LatticeCSNativeCore:
         self.bT = self.b_fm * self.fm_to_gevinv
         self.v = self.a_fm / self.b_fm
         self.sing = sing
-        self.gz = ScetlibGammaNuTF(sing, self.bT, mu=self.mu)
+        # massless_hq: the massless kernel even with heavy-quark CS-kernel terms on (see the module doc); passed only
+        # where the build knows it, older builds return the massless kernel anyway
+        self._gnu_kw = (
+            {"massless_hq": True} if massless_hq and _supports_massless_hq(sing) else {}
+        )
+        self.gz = ScetlibGammaNuTF(sing, self.bT, mu=self.mu, **self._gnu_kw)
         if require_rules and self.gz.snapshot_status != 1:
             raise ValueError(
                 "LatticeCSTerm: the SCETlib kernel snapshot could not be checked against loaded cache rules "
@@ -290,6 +305,7 @@ class LatticeCSNativeCore:
             order,
             nf,
             mu_match,
+            **self._gnu_kw,
         )
         out = [0.5 * np.asarray(r["value"])]
         if order >= 1:
@@ -468,82 +484,15 @@ def _make_mapping_class():
     return LatticeCSTermMapping
 
 
-def _find_fitter():
-    """The rabbit Fitter calling set_expectations (Fitter.arm_regularizers), or None."""
-    fr = inspect.currentframe()
-    try:
-        f = fr.f_back
-        for _ in range(8):
-            if f is None:
-                return None
-            obj = f.f_locals.get("self")
-            if obj is not None and hasattr(obj, "tau") and hasattr(obj, "regularizers"):
-                return obj
-            f = f.f_back
-    finally:
-        del fr
-    return None
-
-
-def _is_scetlib_model(m):
-    return hasattr(m, "scetlib_full_vector_tf")
-
-
-def resolve_scetlib_model(pm):
-    """(the SCETlibADParamModel, its index in pm.param_models or None) for a plain or composite param model.
-
-    A rabbit ``CompositeParamModel`` (the saturated test wraps the analysis model in one) is accepted when EXACTLY ONE
-    of its direct submodels carries ``scetlib_full_vector_tf``; anything else (none, two, a composite nested inside a
-    composite) is refused rather than guessed.
-    """
-    if _is_scetlib_model(pm):
-        return pm, None
-    subs = getattr(pm, "param_models", None)
-    if subs is None:
-        raise ValueError(
-            f"LatticeCSTerm: the fitter's param model ({type(pm).__name__}) is neither SCETlibADParamModel nor a "
-            "CompositeParamModel containing one"
-        )
-    hits = [i for i, m in enumerate(subs) if _is_scetlib_model(m)]
-    nested = [i for i, m in enumerate(subs) if hasattr(m, "param_models")]
-    if len(hits) != 1 or nested:
-        raise ValueError(
-            f"LatticeCSTerm: composite param model with {len(hits)} SCETlib submodel(s) and {len(nested)} nested "
-            "composite(s); exactly one SCETlib submodel and no nesting is supported"
-        )
-    return subs[hits[0]], hits[0]
-
-
-class _Recorder:
-    """Stands in for one submodel inside a call of the composite's OWN compute(): records the vector it is handed."""
-
-    def __init__(self, m):
-        self.npoi, self.npou, self.nparams = m.npoi, m.npou, m.nparams
-        self.seen = None
-
-    def compute(self, mparam, full=False):
-        self.seen = mparam
-        return 1.0
-
-
-def submodel_vector(composite, k, param):
-    """The native [poi | pou] vector the composite hands submodel ``k``, obtained by running the composite class's
-    own ``compute`` on recorders (so the permutation is the composite's, not a re-derivation of it).
-    """
-    import types
-
-    recs = [_Recorder(m) for m in composite.param_models]
-    proxy = types.SimpleNamespace(
-        param_models=recs, npoi=composite.npoi, npou=composite.npou
-    )
-    type(composite).compute(proxy, param)
-    return recs[k].seen
-
-
 def _make_regularizer_class():
     import tensorflow as tf
 
     from rabbit.regularization.regularizer import Regularizer
+    from wremnants.postprocessing.scetlib_ad.param_model import (
+        find_fitter,
+        resolve_scetlib_model,
+        submodel_vector,
+    )
 
     class LatticeCSTerm(Regularizer):
         """1/2 (chi2_lat - offset) / exp(2 tau), gamma_zeta from SCETlib at p_full; see the module docstring."""
@@ -612,6 +561,7 @@ def _make_regularizer_class():
                 require_rules=self.rules == "require",
                 nf_switch=self.nfswitch,
                 nf_scheme=self.nfscheme,
+                massless_hq=self.pert == "frozen",
             )
             if self.pert == "frozen":
                 live = np.zeros(len(p_ref))
@@ -626,7 +576,7 @@ def _make_regularizer_class():
                     if n.startswith("np_gnu_") and n not in FIT_LAMBDAS
                 ]
                 pert_txt = (
-                    f"pert=frozen: kernel at alpha_s(mZ) = {self.alphas_frozen:g}, CS TNPs "
+                    f"pert=frozen: massless kernel at alpha_s(mZ) = {self.alphas_frozen:g}, CS TNPs "
                     f"{list(FROZEN_TNPS)} = 0, {frozen_dep} at the anchor; only {list(FIT_LAMBDAS)} from p_full"
                 )
             else:
@@ -662,7 +612,7 @@ def _make_regularizer_class():
             )
 
         def set_expectations(self, initial_params, initial_observables, parms=None):
-            fitter = _find_fitter()
+            fitter = find_fitter()
             pm = getattr(fitter, "param_model", None) if fitter is not None else None
             if pm is None:
                 pm = self.param_model_override
