@@ -10,8 +10,9 @@ numerator takes the viridis ramp, the denominator plasma (per-y shades on the TM
 panel). The NP functions are the closed-form tanh_2 / tanh_6 forms SCETlib
 evaluates (those ``np_damping_wall`` supports). Grey external references: the
 lattice-fit CS kernel of arXiv:2506.13874 Eq. (3.34) (provisional covariance, a
-visual guide only) and the MAP22 N3LL intrinsic F_eff analogue (evolution factor
-stripped, two-beam product at x = (Q/√s)e^{±Y}; different b* scheme).
+visual guide only) and the MAP22 N3LL intrinsic F_eff analogue of arXiv:2206.07598
+(evolution factor stripped, two-beam product at x = (Q/√s)e^{±Y}; different b*
+scheme).
 
 Reader: a scetlib_ad fit stores θ, not λ: λ = anchor + width·θ, the anchor from the
 card's theory correction. The map is rebuilt from the fit's card with
@@ -251,6 +252,9 @@ def draw_lattice_cs_reference(ax, bT, nsig=1.0, band=True):
     )
 
 
+# MAP22 N3LL (arXiv:2206.07598): NangaParbat-Legacy FitResults/MAP22_N3LL, mean replica,
+# MAP22g52. First 18 of 21: g2, N1, alpha1, sigma1, lambda, N3, beta1, delta1, gamma1,
+# lambdaF, N3B, N1B, N1C, lambda2, alpha2, alpha3, sigma2, sigma3.
 MAP22_N3LL_PARS = (
     0.2482420850967863,
     0.3156048435703042,
@@ -327,7 +331,7 @@ def draw_map22_tmd_reference(ax, bT, y_values, colors, Q=None, sqrt_s=None):
             lw=1.8,
             ls=(0, (1, 1.3)),
             zorder=1,
-            label=f"MAP22, y={y:g}",
+            label=f"MAP22 (2206.07598), y={y:g}",
         )
 
 
