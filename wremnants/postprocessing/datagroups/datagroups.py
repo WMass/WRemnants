@@ -1224,7 +1224,12 @@ class Datagroups(object):
             return self.readHist(baseName, proc, syst)
         alt_syst, axis, new_axis, labels = sub
         logger.debug(f"Reading {alt_syst} for {proc.name} in place of {syst}")
-        h = self.readHist(baseName, proc, alt_syst)
+        try:
+            h = self.readHist(baseName, proc, alt_syst)
+        except ValueError as e:
+            raise RuntimeError(
+                f"Cannot substitute {alt_syst} for {syst} for {proc.name}: {e}"
+            ) from e
         ax = h.axes[axis]
         if len(ax) != len(labels):
             # not a ValueError: that means "histogram missing" to the caller, which would

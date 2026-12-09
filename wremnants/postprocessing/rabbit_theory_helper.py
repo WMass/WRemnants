@@ -1193,24 +1193,6 @@ class TheoryHelper(object):
                 ],
                 **pdf_args,
             )
-            if pdf_hist_ext is not None:
-                ext_names = theory_utils.pdfNamesAsymHessian(
-                    theory_utils.pdfMap["herapdf20ext"]["entries"],
-                    pdfset=theory_utils.pdfMap["herapdf20ext"]["name"],
-                )
-                self.datagroups.addSystematic(
-                    pdf_hist_ext,
-                    outNames=[""] + ext_names[1:-3] + ["", "", ""],
-                    **pdf_args,
-                )
-
-                tmp_pdf_args = pdf_args.copy()
-                tmp_pdf_args["mirror"] = True
-                self.datagroups.addSystematic(
-                    pdf_hist_ext,
-                    outNames=[""] * (len(ext_names) - 3) + ext_names[-3:],
-                    **tmp_pdf_args,
-                )
         else:
             self.datagroups.addSystematic(
                 pdf_hist, skipEntries=[{pdf_ax: "^pdf0[a-z]*"}], **pdf_args
