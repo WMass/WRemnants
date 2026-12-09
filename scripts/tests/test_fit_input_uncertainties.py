@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import hist
 import numpy as np
+import pandas as pd
 
 from wremnants.postprocessing.histselections import FakeSelector1DExtendedABCD
 from wremnants.postprocessing.rabbit_theory_helper import TheoryHelper
@@ -105,6 +106,28 @@ class FitInputUncertainties(unittest.TestCase):
         with self.assertRaises(ValueError):
             symmetrize_unc_matrix(matrix, ["pdf1Diff", "pdf2Diff"], "quadratic")
         np.testing.assert_array_equal(matrix, [[-1, 3]])
+
+    def test_pdf_dataframe(self):
+        index = pd.MultiIndex.from_tuples([(0.1, 2)], names=["x", "flavor"])
+        columns = pd.Index([1, 2, 3, 4], name="member")
+        matrix = pd.DataFrame([[-1.0, 3.0, -2.0, 2.0]], index=index, columns=columns)
+        original = matrix.copy()
+        cases = [
+            ("average", ["pdf1", "pdf2"], [2.0, 2.0]),
+            (
+                "quadratic",
+                ["pdf1Avg", "pdf2Avg", "pdf1Diff", "pdf2Diff"],
+                [2.0, 2.0, np.sqrt(3), 0.0],
+            ),
+        ]
+        for mode, labels, values in cases:
+            with self.subTest(mode=mode):
+                result = symmetrize_unc_matrix(matrix, labels, mode)
+                expected = pd.DataFrame(
+                    [values], index=index, columns=columns[: len(labels)]
+                )
+                pd.testing.assert_frame_equal(result, expected)
+                pd.testing.assert_frame_equal(matrix, original)
 
 
 if __name__ == "__main__":
