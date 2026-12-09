@@ -10,6 +10,7 @@ import hist
 import numpy as np
 
 from rabbit.tensorwriter import TensorWriter
+from wremnants.postprocessing.datagroups.datagroup import Datagroup
 from wremnants.postprocessing.datagroups.datagroups import Datagroups
 
 
@@ -64,6 +65,49 @@ class MCStatFoldSystematicsTest(unittest.TestCase):
                             self.assertIn(
                                 "shape", groups.mcStatFoldSummary["sparse asymmetric"]
                             )
+
+    def test_nominal_members_skip_variation_preop(self):
+        groups = Datagroups.__new__(Datagroups)
+        nominal = hist.Hist(
+            hist.axis.Integer(0, 2, name="x"),
+            hist.axis.Integer(0, 2, name="mcStatFold", underflow=False, overflow=False),
+            storage=hist.storage.Weight(),
+        )
+        nominal.values()[...] = [[1, 2], [3, 4]]
+        nominal.variances()[...] = nominal.values()
+        groups.results = {
+            name: {
+                "dataset": {"xsec": None},
+                "weight_sum": 1,
+                "output": {"nominal": nominal},
+            }
+            for name in ("varied", "forced", "missing")
+        }
+        for name in ("varied", "forced"):
+            groups.results[name]["output"]["nominal_shape"] = nominal * 2
+        group = Datagroup("signal", members=groups.results)
+        groups.groups = {"signal": group}
+        groups.nominalName, groups.dataName, groups.fakeName = "nominal", "Data", "Fake"
+        groups.flowToExplicitBinsAxes = []
+        groups.sum_gen_axes = []
+        groups.globalAction = groups.rebinOp = None
+        groups.lumiScale = 1
+        groups.mcStatFolds = -1
+
+        groups.loadHistsForDatagroups(
+            "nominal",
+            "shape",
+            forceToNominal=["forced"],
+            preOpMap={name: lambda h: h * 3 for name in groups.results},
+        )
+        # Only the varied member gets the factor 3. Each nominal member enters once.
+        expected = nominal * 6 + nominal + nominal
+        for actual, reference in (
+            (group.hists["shape"], expected.project("x")),
+            (group.hists_folds["shape"], expected),
+        ):
+            np.testing.assert_array_equal(actual.values(), reference.values())
+            np.testing.assert_array_equal(actual.variances(), reference.variances())
 
     def test_unsupported_symmetrization_is_shared(self):
         groups, full, folded = self.make_inputs(True)

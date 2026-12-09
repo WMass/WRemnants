@@ -649,12 +649,12 @@ class Datagroups(object):
                     continue
                 logger.debug(f"Looking at group member {member.name}")
                 read_syst = syst
-                if member.name in forceToNominal:
+                usedNominal = member.name in forceToNominal
+                if usedNominal:
                     read_syst = ""
                     logger.debug(
                         f"Forcing group member {member.name} to read the nominal hist for syst {syst}"
                     )
-                usedNominal = False
                 try:
                     h = self.readHist(baseName, member, read_syst, keepMCStatFolds=True)
                     foundExact = True
