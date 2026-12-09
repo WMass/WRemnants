@@ -18,6 +18,7 @@ from wums import logging
 logger = logging.child_logger(__name__)
 
 narf.clingutils.Declare('#include "muon_calibration.hpp"')
+narf.clingutils.Declare('#include "muon_response_quantile_splines.hpp"')
 narf.clingutils.Declare('#include "lowpu_utils.hpp"')
 narf.clingutils.Declare('#include "shift_smear_reweight_helpers.hpp"')
 
@@ -45,6 +46,75 @@ def default_shift_smear_reweight_onnx(smearing=True):
     return (
         f"{data_dir}/calibration/"
         f"shift_smear_reweight_mlp_factored_combined_{suffix}.onnx"
+    )
+
+
+def make_quantile_spline_response_helper(
+    filename=common.calib_filepaths["quantile_splines_file"], pix_only=False
+):
+    """Per-muon response weights (dweightdscale, dweightdsigmasq) from the
+    quantile-spline model of the muon response, a drop-in for
+    wrem::SplinesDifferentialWeightsHelper.
+
+    The model file holds, per pixel class (muons with / without pixel hits),
+    generated eta bin and charge, the spline coefficients of the quantile
+    function Q(t, pt) = m(pt) + sum_r u_r(pt) v_r(t), and the pixel-less
+    fraction as a function of pt. By default the response of all muons (the
+    mixture of the two classes) is used; pix_only selects the response of
+    muons with pixel hits, for selections that require them.
+    """
+    z = np.load(filename, allow_pickle=False)
+    variant = str(z["variants"][0])
+
+    def vec(arr, ctype="double"):
+        dtype = np.float64 if ctype == "double" else np.int32
+        return ROOT.std.vector[ctype](
+            np.ascontiguousarray(arr, dtype=dtype).ravel().tolist()
+        )
+
+    def class_input(name):
+        ranks = [int(r) for r in z[f"ranks_{name}_{variant}"]]
+        if len(ranks) != 1:
+            raise ValueError(
+                f"{filename}: expected one rank for class {name}, found {ranks}"
+            )
+        prefix = f"{name}_{variant}_r{ranks[0]}_"
+        key = f"{name}_junction_margin"
+        inp = ROOT.wrem.QuantileSplineClassInput()
+        inp.rank = ranks[0]
+        inp.margin = float(z[key] if key in z.files else z["junction_margin"])
+        inp.pknots = vec(z[f"{name}_pknots"])
+        inp.ok = vec(z[prefix + "ok"], "int")
+        inp.nt = vec(z[prefix + "nt"], "int")
+        for field in ("tknots", "V", "U", "M", "T", "prange", "Tcoef"):
+            setattr(inp, field, vec(np.nan_to_num(z[prefix + field])))
+        return inp
+
+    response = ROOT.wrem.QuantileSplineResponse(
+        vec(z["eta_edges"]),
+        class_input("pix"),
+        class_input("nopix"),
+        vec(z["frac_pknots"]),
+        vec(z["frac_coef"]),
+        float(z["kappa_max"]),
+        pix_only,
+    )
+    logger.info(
+        f"Muon response from quantile splines: {filename}"
+        + (" (muons with pixel hits)" if pix_only else "")
+    )
+    return ROOT.wrem.QuantileSplineDifferentialWeightsHelper(ROOT.std.move(response))
+
+
+def make_response_weight_helper(args):
+    """Helper of the per-muon response weights behind
+    --muonScaleVariation smearingWeightsSplines."""
+    if getattr(args, "muonResponseSplines", "legacy") == "quantile":
+        return make_quantile_spline_response_helper(
+            pix_only=getattr(args, "requirePixelHits", False)
+        )
+    return ROOT.wrem.SplinesDifferentialWeightsHelper(
+        common.calib_filepaths["tflite_file"]
     )
 
 
