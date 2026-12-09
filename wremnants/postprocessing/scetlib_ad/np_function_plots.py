@@ -167,8 +167,8 @@ def read_ad_fitresult(path, card=None, n_toys=500, seed=0):
     )
     if faces:
         print(
-            "[np_function_plots] WARNING: active face; with a walled-Hessian "
-            "covariance the band can cross the face"
+            "[np_function_plots] WARNING: active face (default wall options assumed); "
+            "with a walled-Hessian covariance the band can cross the face"
         )
     toys = None
     if "cov" in fr and n_toys > 0:
@@ -317,6 +317,9 @@ def draw_map22_tmd_reference(ax, bT, y_values, colors, Q=None, sqrt_s=None):
     Q = MAP22_Q_DEFAULT if Q is None else Q
     sqrt_s = MAP22_SQRTS_DEFAULT if sqrt_s is None else sqrt_s
     for yi, y in enumerate(y_values):
+        if Q / sqrt_s * np.exp(abs(y)) >= 1:
+            print(f"[np_function_plots] no MAP22 reference at y={y:g}: x1 >= 1")
+            continue
         ax.plot(
             bT,
             map22_F_eff(bT, y, Q, sqrt_s),
