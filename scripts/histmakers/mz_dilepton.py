@@ -2096,7 +2096,7 @@ def build_graph(df, dataset):
         else:
             results.append(
                 df.HistoBoost(
-                    "weight",
+                    "weight" if channel == "nominal" else f"{channel}_weight",
                     [hist.axis.Regular(100, -2, 2)],
                     ["nominal_weight"],
                     storage=hist.storage.Double(),
