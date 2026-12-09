@@ -210,7 +210,7 @@ class SCETlibADParamModel(ParamModel):
         scale_envelope_response="linear",
         scale_envelope_points=3,
         fo_muf_poly=None,
-        qed_nuisances="top2",
+        qed_nuisances=None,
         **kwargs,
     ):
         """
@@ -424,7 +424,7 @@ class SCETlibADParamModel(ParamModel):
 
     def _resolve_qed_steps(self, qed_nuisances):
         """Set ``self._qed_selected``, the QED order steps the fit floats."""
-        rule = str(qed_nuisances).strip().lower()
+        rule = "top2" if qed_nuisances is None else str(qed_nuisances).strip().lower()
         if rule not in ("top2", "none"):
             raise ValueError(
                 f"SCETlibADParamModel: qed_nuisances={qed_nuisances!r}; use "
