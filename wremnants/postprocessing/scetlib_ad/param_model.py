@@ -700,9 +700,7 @@ class SCETlibADParamModel(ParamModel):
                 if name.startswith(adp.PDF_PREFIX_OUT):
                     self._rp_scale[i] = self.pdf_coeff_scale
         self._reparametrised = tuple(
-            n
-            for n, f in zip(self._scetlib_order, ~self._rp_id | (self._rp_scale != 1.0))
-            if f
+            n for n in self._scetlib_order if self._fit_value_is_theta(n)
         )
 
         # Start values: the anchor, optionally shifted for injection tests.
@@ -739,7 +737,7 @@ class SCETlibADParamModel(ParamModel):
                 raise KeyError(f"xparam_default: unknown parameter {name!r}")
             if name in self._param_order:
                 defaults[self._param_order.index(name)] = val
-            elif adp.reparam(name) is not None:
+            elif self._fit_value_is_theta(name):
                 raise ValueError(
                     f"xparam_default: {name} is not fitted, and its value would be "
                     f"theta for a fitted parameter but physical for a held one. "
@@ -1208,6 +1206,13 @@ class SCETlibADParamModel(ParamModel):
     # =========================================================================
     # evaluation
     # =========================================================================
+
+    def _fit_value_is_theta(self, name):
+        """Whether a fitted *name*'s value is a theta mapped to its SCETlib value
+        (params.REPARAM, or the PDF coefficient scale), not that value itself."""
+        if adp.reparam(name) is not None:
+            return True
+        return name.startswith(adp.PDF_PREFIX_OUT) and self.pdf_coeff_scale != 1.0
 
     def _physical(self, theta):
         """SCETlib-block fit values -> the PHYSICAL values SCETlib expects.
