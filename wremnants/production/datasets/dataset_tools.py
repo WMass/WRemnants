@@ -3,8 +3,10 @@ Functionality to load and prepare datasets with the focus on CMS NanoAOD or Nano
 """
 
 import importlib
+import json
 import os
 import random
+from collections import defaultdict
 
 import ROOT
 import XRootD.client
@@ -127,6 +129,40 @@ def buildFileList(path):
 
 
 # TODO add the rest of the samples!
+def select_complete_runs(files, max_files, lumi_json):
+    # Several NanoAOD files can contain events from the same lumisection.
+    # Selecting whole runs keeps event coverage consistent with the lumi sum.
+    with open(lumi_json) as source:
+        certified_runs = json.load(source)
+    files_by_run = defaultdict(list)
+    for path in files:
+        run = os.path.basename(os.path.dirname(path))
+        if not run.isdecimal():
+            raise ValueError(
+                f"Expected the parent directory to be the run number: {path}"
+            )
+        if run in certified_runs:
+            files_by_run[run].append(path)
+
+    selected_runs = []
+    selected = []
+    for run, run_files in sorted(files_by_run.items()):
+        if len(selected) + len(run_files) <= max_files:
+            selected.extend(sorted(run_files))
+            selected_runs.append(run)
+    if not selected and files_by_run:
+        minimum = min(map(len, files_by_run.values()))
+        raise ValueError(
+            f"File limit {max_files} cannot accommodate a complete certified data run. "
+            f"Use --maxFiles {minimum} or higher for this dataset."
+        )
+    if selected:
+        logger.info(
+            f"Booked {len(selected)} data files from complete runs {', '.join(selected_runs)}"
+        )
+    return selected
+
+
 def makeFilelist(
     paths,
     maxFiles=-1,
@@ -197,7 +233,7 @@ def makeFilelist(
     return toreturn
 
 
-def getDataPath(nanoVersion="v9"):
+def getDataPath(nanoVersion="v9", era=None):
     import socket
 
     # Explicit override wins (containers, custom mounts, CI runners).
@@ -215,7 +251,7 @@ def getDataPath(nanoVersion="v9"):
     if any(n.endswith(".cern.ch") for n in names):
         base_path = "/scratch/shared/NanoAOD"
     elif any(n.endswith(".mit.edu") for n in names):
-        if nanoVersion == "v15":
+        if nanoVersion == "v15" and era != "2026_LowPU":
             # output area of the NanoV15 productions (CRAB site T3_US_MIT)
             base_path = "/ceph/submit/data/group/cms/store/group/zmass/NanoAOD"
         else:
@@ -278,7 +314,7 @@ def getDatasets(
         mc_tags = version_tags["mc"]
 
     if not base_path:
-        base_path = getDataPath(nanoVersion)
+        base_path = getDataPath(nanoVersion, era=era)
     logger.info(f"Loading NanoAOD {nanoVersion} samples from {base_path}.")
 
     module = importlib.import_module(f"wremnants.production.datasets.datasetDict_{era}")
@@ -319,25 +355,40 @@ def getDatasets(
         nfiles = maxFiles
         if type(maxFiles) == dict:
             nfiles = maxFiles[sample] if sample in maxFiles else -1
-        paths = makeFilelist(
-            info["filepaths"],
-            nfiles,
-            base_path=base_path_sample,
-            nano_prod_tags=prod_tags,
-            is_data=is_data,
-            oneMCfileEveryN=oneMCfileEveryN,
-            era=era,
-            nano_version=nanoVersion,
-        )
+        complete_runs = is_data and info.get("limit_files_by_run") and nfiles > 0
+        # Alternative layouts can mirror the same dataset. Use a single layout.
+        layouts = [info["filepaths"]]
+        if fallback_filepaths := info.get("fallback_filepaths"):
+            layouts.append(fallback_filepaths)
+        for filepaths in layouts:
+            paths = makeFilelist(
+                filepaths,
+                -1 if complete_runs else nfiles,
+                base_path=base_path_sample,
+                nano_prod_tags=prod_tags,
+                is_data=is_data,
+                oneMCfileEveryN=oneMCfileEveryN,
+                era=era,
+                nano_version=nanoVersion,
+            )
+            if complete_runs:
+                paths = select_complete_runs(paths, nfiles, info["lumijson"])
+            if paths or nfiles == 0:
+                break
 
         if checkFileForZombie:
-            paths = [p for p in paths if not is_zombie(p)]
+            readable_paths = [p for p in paths if not is_zombie(p)]
+            if complete_runs and len(readable_paths) != len(paths):
+                raise RuntimeError(
+                    f"Unreadable file in a selected run for {sample}. The run is incomplete."
+                )
+            paths = readable_paths
 
         # paths = list(filter(lambda x: not ("WminusJetsToMuNu" in x and os.path.basename(x) in ["NanoV9MCPostVFP_4316.root","NanoV9MCPostVFP_4372.root","NanoV9MCPostVFP_4310.root","NanoV9MCPostVFP_4377.root","NanoV9MCPostVFP_4306.root"]), paths))
 
         if not paths:
             logger.warning(
-                f"Failed to find any files for dataset {sample}. Looking at {info['filepaths']}. Skipping!"
+                f"Failed to find any files for dataset {sample}. Looking at {filepaths}. Skipping!"
             )
             continue
 

@@ -230,7 +230,7 @@ class Recoil:
         with_fakes=False,
         col_mt="mt_corr_rec",
     ):
-        if self.isW and with_fakes:
+        if self.isW and with_fakes and self.axes_fakerate:
             if "mt" in [
                 ax.name for ax in axes
             ]:  # remove "mt" from axes_fakerate in case mT is in cols/axes
@@ -250,7 +250,16 @@ class Recoil:
         else:
             self.results.append(self.df.HistoBoost(name, axes, cols + [nominal_weight]))
 
-    def recoil_Z(self, df, results, dataset, datasets_to_apply, leps_uncorr, leps_corr):
+    def recoil_Z(
+        self,
+        df,
+        results,
+        dataset,
+        datasets_to_apply,
+        leps_uncorr,
+        leps_corr,
+        met_columns=None,
+    ):
 
         self.isW = False
         self.df = df
@@ -295,7 +304,7 @@ class Recoil:
         self.df = self.df.Define("lep_nontrg_charge", leps_corr[7])
 
         self.setup_gen_reco_vars_Z()
-        self.setup_MET()
+        self.setup_MET(met_columns)
         self.setup_recoil_Z()
         self.setup_recoil_gen()
         self.apply_recoil_Z()
@@ -347,6 +356,7 @@ class Recoil:
         cols_fakerate=[],
         axes_fakerate=[],
         mtw_min=40,
+        met_columns=None,
     ):
 
         self.isW = True
@@ -382,19 +392,21 @@ class Recoil:
         self.axes_fakerate = axes_fakerate
 
         self.setup_gen_reco_vars_W()
-        self.setup_MET()
+        self.setup_MET(met_columns)
         self.setup_recoil_gen()
         self.apply_recoil_W()
         if self.args.recoilUnc:
             self.setup_recoil_W_unc()
         return self.df
 
-    def setup_MET(self):
+    def setup_MET(self, met_columns=None):
 
         # for the Z, leptons_pt, leptons_phi, leptons_uncorr_pt should be Vec_f with size 2
         # for the W, it should contain only a double
 
-        if self.met == "PFMET":
+        if met_columns is not None:
+            met_pt, met_phi = met_columns
+        elif self.met == "PFMET":
             met_pt, met_phi = "MET_pt", "MET_phi"
         elif self.met == "RawPFMET":
             met_pt, met_phi = "RawMET_pt", "RawMET_phi"
@@ -1631,7 +1643,7 @@ class Recoil:
         axes = axes if isinstance(axes, list) else [axes]
         cols = cols if isinstance(cols, list) else [cols]
 
-        if add_fakerate_cols:
+        if add_fakerate_cols and self.axes_fakerate:
             if "mt" in [
                 ax.name for ax in axes
             ]:  # remove "mt" from axes_fakerate in case mT is in cols/axes

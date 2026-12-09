@@ -1,4 +1,5 @@
 import hist
+import mplhep as hep
 from matplotlib import colormaps
 
 from wremnants.postprocessing import syst_tools
@@ -235,6 +236,11 @@ parser.add_argument(
     help="Location in (x,y) for additional text, aligned to upper left",
 )
 parser.add_argument(
+    "--noPrefit",
+    action="store_true",
+    help="Suppress the 'Prefit' label in the extra text",
+)
+parser.add_argument(
     "--vertLineEdges",
     type=float,
     nargs="*",
@@ -332,6 +338,9 @@ groups = Datagroups(
     filterGroups=args.procFilters,
     excludeGroups=args.excludeProcs,
 )
+
+if groups.era == "2026_LowPU":
+    hep.rcParams.label.com = 13.6
 
 if not args.fineGroups:
     if groups.mode in styles.process_supergroups:
@@ -578,10 +587,11 @@ prednames = list(
 logger.info(f"Stacked processes are {prednames}")
 
 text_pieces = []
-if args.normToData:
-    text_pieces.append("Prefit" + " (normalized)")
-else:
-    text_pieces.append("Prefit")
+if not args.noPrefit:
+    if args.normToData:
+        text_pieces.append("Prefit" + " (normalized)")
+    else:
+        text_pieces.append("Prefit")
 
 if args.channel != "all":
     text_pieces.append(
