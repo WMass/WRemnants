@@ -30,6 +30,10 @@ p. It then constrains only those two (exactly zero derivatives in alpha_s and th
 TNPs) and depends on public parameters only. pert=live evaluates the kernel at p; its
 load-time reference is the anchor.
 
+Heavy quarks: with heavy-quark mass terms in SCETlib's CS kernel, pert=frozen asks
+gamma_nu_points for the massless kernel (massless_hq), since the mass corrections enter
+the collider prediction only, like alpha_s and the CS TNPs. pert=live stays refused.
+
 rabbit multiplies every regularizer penalty by exp(2 tau) (--regularizationStrength);
 the term divides it out with the live ``fitter.tau`` found on the call stack. Without a
 fitter there (offline use via ``param_model_override``) ``tau=`` must be given, else
@@ -145,6 +149,12 @@ def frozen_reference(names, p_anchor, alphas_frozen):
     return p
 
 
+def _supports_massless_hq(sing):
+    """Whether this SCETlib build's gamma_nu_points takes massless_hq. Builds without it have no heavy-quark refusal
+    either: they return the massless kernel whatever the heavy-quark settings."""
+    return "massless_hq" in (getattr(type(sing).gamma_nu_points, "__doc__", None) or "")
+
+
 def _import_gamma_nu_tf():
     try:
         from scetlib_tf import ScetlibGammaNuTF
@@ -198,6 +208,7 @@ class LatticeCSNativeCore:
         require_rules=True,
         nf_switch=None,
         nf_scheme=DEFAULT_NF_SCHEME,
+        massless_hq=False,
     ):
         data = resolve_data_path(data)
         ScetlibGammaNuTF = _import_gamma_nu_tf()
@@ -212,7 +223,12 @@ class LatticeCSNativeCore:
         self.bT = self.b_fm * self.fm_to_gevinv
         self.v = self.a_fm / self.b_fm
         self.sing = sing
-        self.gz = ScetlibGammaNuTF(sing, self.bT, mu=self.mu)
+        # massless_hq: the massless kernel even with heavy-quark CS-kernel terms on (see the module doc); passed only
+        # where the build knows it, older builds return the massless kernel anyway
+        self._gnu_kw = (
+            {"massless_hq": True} if massless_hq and _supports_massless_hq(sing) else {}
+        )
+        self.gz = ScetlibGammaNuTF(sing, self.bT, mu=self.mu, **self._gnu_kw)
         if require_rules and self.gz.snapshot_status != 1:
             raise ValueError(
                 "LatticeCSTerm: the SCETlib kernel snapshot could not be checked against loaded cache rules "
@@ -289,6 +305,7 @@ class LatticeCSNativeCore:
             order,
             nf,
             mu_match,
+            **self._gnu_kw,
         )
         out = [0.5 * np.asarray(r["value"])]
         if order >= 1:
@@ -544,6 +561,7 @@ def _make_regularizer_class():
                 require_rules=self.rules == "require",
                 nf_switch=self.nfswitch,
                 nf_scheme=self.nfscheme,
+                massless_hq=self.pert == "frozen",
             )
             if self.pert == "frozen":
                 live = np.zeros(len(p_ref))
@@ -558,7 +576,7 @@ def _make_regularizer_class():
                     if n.startswith("np_gnu_") and n not in FIT_LAMBDAS
                 ]
                 pert_txt = (
-                    f"pert=frozen: kernel at alpha_s(mZ) = {self.alphas_frozen:g}, CS TNPs "
+                    f"pert=frozen: massless kernel at alpha_s(mZ) = {self.alphas_frozen:g}, CS TNPs "
                     f"{list(FROZEN_TNPS)} = 0, {frozen_dep} at the anchor; only {list(FIT_LAMBDAS)} from p_full"
                 )
             else:

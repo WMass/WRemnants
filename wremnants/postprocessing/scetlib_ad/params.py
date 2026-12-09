@@ -10,6 +10,7 @@ the anchor is read from the theory correction's recorded runcard.
 """
 
 import ast
+import configparser
 import math
 
 # SCETlib gradient name -> rabbit-facing name. Exact-match renames; the TNP and
@@ -46,6 +47,17 @@ PDF_COEFF_FMT = "pdfEig{:d}"
 PDF_PREFIX_IN = "pdf_eig"
 PDF_PREFIX_OUT = "pdfEig"
 
+# QED ISR order-step multipliers, registered by a cache built with
+# ``[QED] qed_kappa = yes``. kappa_k multiplies the increment of one QED order
+# step (central 1; the steps vary independently), in step order:
+#   ll    off  -> LL
+#   nll   LL   -> NLL
+#   nllp  NLL  -> NLL'  (the O(alpha) constants and fixed order)
+#   mix   NLL' -> NNLL  (the mixed QCD x QED Sudakov)
+QED_KAPPA_PREFIX_IN = "qed_kappa_"
+QED_KAPPA_PREFIX_OUT = "qedStep_"
+QED_STEPS = ("ll", "nll", "nllp", "mix")
+
 
 def rabbit_name(scetlib_name):
     """SCETlib gradient-parameter name -> the name rabbit reports."""
@@ -55,6 +67,10 @@ def rabbit_name(scetlib_name):
         return TNP_PREFIX_OUT + scetlib_name[len(TNP_PREFIX_IN) :]
     if scetlib_name.startswith(PDF_PREFIX_IN):
         return PDF_PREFIX_OUT + scetlib_name[len(PDF_PREFIX_IN) :]
+    if scetlib_name.startswith(QED_KAPPA_PREFIX_IN):
+        step = scetlib_name[len(QED_KAPPA_PREFIX_IN) :]
+        if step in QED_STEPS:
+            return QED_KAPPA_PREFIX_OUT + step
     raise KeyError(
         f"scetlib_ad.params: no rabbit name for SCETlib parameter "
         f"{scetlib_name!r}. Add it to EXPLICIT_NAMES, decide whether it is FREE "
@@ -73,7 +89,25 @@ def scetlib_name(rabbit):
         return TNP_PREFIX_IN + rabbit[len(TNP_PREFIX_OUT) :]
     if rabbit.startswith(PDF_PREFIX_OUT):
         return PDF_PREFIX_IN + rabbit[len(PDF_PREFIX_OUT) :]
+    if rabbit.startswith(QED_KAPPA_PREFIX_OUT):
+        return QED_KAPPA_PREFIX_IN + rabbit[len(QED_KAPPA_PREFIX_OUT) :]
     raise KeyError(f"scetlib_ad.params: unknown rabbit parameter {rabbit!r}")
+
+
+def qed_step_name(step):
+    """Rabbit-facing name of the order-step nuisance for *step* (``"nllp"``)."""
+    if step not in QED_STEPS:
+        raise KeyError(f"unknown QED order step {step!r}; known: {QED_STEPS}")
+    return QED_KAPPA_PREFIX_OUT + step
+
+
+def qed_step_of(rabbit):
+    """The step suffix of a ``qedStep_*`` name, or ``None`` for any other name."""
+    if rabbit.startswith(QED_KAPPA_PREFIX_OUT):
+        step = rabbit[len(QED_KAPPA_PREFIX_OUT) :]
+        if step in QED_STEPS:
+            return step
+    return None
 
 
 # --- Priors ------------------------------------------------------------------
@@ -203,6 +237,9 @@ REPARAM = {
     "lambda6": ("unit", (0.10,)),
     "lambda6_nu": ("unit", (0.10,)),
     "lambda4_nu": ("unit", (0.50,)),
+    # The QED order-step multipliers: theta = kappa - 1, so theta = -1 drops that
+    # step's increment and theta = +1 doubles it.
+    **{QED_KAPPA_PREFIX_OUT + s: ("unit", (1.0,)) for s in QED_STEPS},
 }
 
 
@@ -299,6 +336,15 @@ def pdf_group(names):
     return tuple(n for n in names if n.startswith(PDF_PREFIX_OUT))
 
 
+# Impact group of the on-tape QED order-step nuisances.
+QED_ORDER_GROUP = "qedOrder"
+
+
+def qed_step_group(names):
+    """The ``qedOrder`` impact group for whichever order steps are fitted."""
+    return tuple(n for n in names if qed_step_of(n) is not None)
+
+
 # --- The correction is the authority for the central values -------------------
 #
 # The model returns ``sigma_gen(p) / sigma_gen(p_anchor)``, which multiplies the
@@ -337,6 +383,109 @@ STRUCTURAL_CENTRAL = {
     "resumScaleMuR": 1.0,
     "resumScaleMuF": 1.0,
 }
+
+# --- QED ISR settings ---------------------------------------------------------
+#
+# SCETlib's ``[QED]`` section is compared on EFFECTIVE settings
+# (:func:`qed_effective`): an absent section or key reads as SCETlib's default
+# (QED off), and a key counts only at the orders where SCETlib reads it.
+QED_SECTION = "QED"
+QED_ORDER_KEYS = (
+    "mixed_order",
+    "qcd_side_mixed",
+    "mixed_running",
+    "alpha_fo",
+    "alpha_mz",
+    "mz",
+)
+# SCETlib's defaults (an empty ``alpha_mz`` / ``mz`` means these values).
+QED_DEFAULTS = {
+    "qed_isr": "off",
+    "mixed_order": "ll",
+    "qcd_side_mixed": "no",
+    "mixed_running": "yes",
+    "alpha_fo": "running",
+    "alpha_mz": repr(1.0 / 128.89),
+    "mz": "91.1876",
+}
+# The orders at which SCETlib reads each key (QED_isr.hpp / defaults.conf).
+_QED_KEY_ORDERS = {
+    "mixed_order": ("nll", "nllp"),
+    "qcd_side_mixed": ("nll", "nllp"),
+    "mixed_running": ("nll", "nllp"),
+    "alpha_fo": ("nllp",),
+    "alpha_mz": ("ll", "nll", "nllp"),
+    "mz": ("ll", "nll", "nllp"),
+}
+_QED_OFF = ("off", "no", "none", "false", "0", "")
+# The spellings SCETlib's runcard reader accepts for a boolean (getboolean).
+_QED_BOOL = {
+    k: "yes" if v else "no" for k, v in configparser.ConfigParser.BOOLEAN_STATES.items()
+}
+
+
+def qed_effective(qed_section):
+    """The EFFECTIVE QED ISR settings of a runcard's ``[QED]`` section.
+
+    ``qed_section`` is ``{key: str}`` or ``None`` (no section: QED off). Returns ``{"qed_isr": "off"}`` for any
+    QED-off config, else every key SCETlib reads at that order, absent ones
+    filled from :data:`QED_DEFAULTS`, booleans and empties normalised.
+    """
+    body = {str(k).lower(): v for k, v in (qed_section or {}).items()}
+    order = str(body.get("qed_isr", QED_DEFAULTS["qed_isr"])).strip().lower()
+    if order in _QED_OFF:
+        return {"qed_isr": "off"}
+    eff = {"qed_isr": order}
+    for key in QED_ORDER_KEYS:
+        if order not in _QED_KEY_ORDERS[key]:
+            continue
+        raw = body.get(key)
+        val = "" if raw is None else str(raw).strip()
+        if val == "":
+            val = QED_DEFAULTS[key]
+        low = val.lower()
+        eff[key] = (
+            _QED_BOOL.get(low, low)
+            if key in ("qcd_side_mixed", "mixed_running")
+            else low
+        )
+    return eff
+
+
+def qed_is_on(qed_section):
+    return qed_effective(qed_section)["qed_isr"] != "off"
+
+
+def qed_kappa_requested(qed_section):
+    """True if the runcard's ``[QED]`` explicitly asks for the order-step
+    multipliers (``qed_kappa`` = a true boolean spelling) at a QED-on order."""
+    body = {str(k).lower(): v for k, v in (qed_section or {}).items()}
+    raw = str(body.get("qed_kappa", "")).strip().lower()
+    return _QED_BOOL.get(raw) == "yes" and qed_is_on(qed_section)
+
+
+def compare_qed_config(corr_cfg, cache_cfg):
+    """``[(name, corr_value, cache_value)]`` for the effective QED settings that
+    differ between a correction runcard and the cache's (both ``{section: {...}}``).
+
+    "absent" reads as "off" on BOTH sides; see :func:`qed_effective`. A QED on/off
+    mismatch is reported as the one entry ``QED.qed_isr``; otherwise every key
+    either side reads at that order is compared.
+    """
+    c = qed_effective((corr_cfg or {}).get(QED_SECTION))
+    h = qed_effective((cache_cfg or {}).get(QED_SECTION))
+    out = []
+    if not same_setting(c["qed_isr"], h["qed_isr"]):
+        out.append((f"{QED_SECTION}.qed_isr", c["qed_isr"], h["qed_isr"]))
+        if "off" in (c["qed_isr"], h["qed_isr"]):
+            return out
+    for key in QED_ORDER_KEYS:
+        if key in c or key in h:
+            cv, hv = c.get(key), h.get(key)
+            if not same_setting(cv, hv):
+                out.append((f"{QED_SECTION}.{key}", cv, hv))
+    return out
+
 
 # REFUSE: a difference means the cache computes a different function, which no
 # parameter move recovers.
@@ -471,6 +620,9 @@ def structural_central(rabbit):
         return STRUCTURAL_CENTRAL[rabbit]
     if rabbit.startswith(PDF_PREFIX_OUT):
         return 0.0
+    # The QED order-step multipliers: central 1, with no runcard key.
+    if qed_step_of(rabbit) is not None:
+        return 1.0
     return None
 
 
@@ -553,11 +705,16 @@ def compare_corr_config(corr_cfg, cache_cfg):
     ``[(name, corr_value, cache_value)]`` for the declared keys that disagree;
     ``corr_only`` names the keys only the correction carries ("not checked").
     Section names are compared as spelled, keys lowercased.
+
+    ``[QED]`` is compared separately by :func:`compare_qed_config`, also when
+    the correction has no such section; its refusals are named ``QED.<key>``.
     """
     refuse, warn, corr_only = [], [], []
     for section, corr_body in sorted(corr_cfg.items()):
         if not isinstance(corr_body, dict):
             continue
+        if section == QED_SECTION:
+            continue  # compared below
         cache_body = cache_cfg.get(section)
         cache_body = (
             {str(k).lower(): v for k, v in cache_body.items()}
@@ -589,4 +746,5 @@ def compare_corr_config(corr_cfg, cache_cfg):
             ):
                 if not same_setting(corr_val, cache_val):
                     warn.append((name, corr_val, cache_val))
+    refuse.extend(compare_qed_config(corr_cfg, cache_cfg))
     return refuse, warn, corr_only

@@ -23,6 +23,9 @@ property of the cache (``gradient_param_names()``), and can include:
 * PDF eigenvector coefficients, exact at ``c_e = 0, +-1``;
 * the profile scales ``kappa_R``, ``kappa_F`` and the transition points
   ``x1..x3`` (registered by ``set_diff_scales(1)``).
+* QED ISR order-step multipliers ``qed_kappa_<step>`` (central 1), registered
+  by a cache built with ``[QED] qed_kappa = yes``; fitted as ``qedStep_<step>``
+  = kappa - 1 ~ N(0, 1) (see ``qed_nuisances``).
 
 By default (:data:`params.DEFAULT_FROZEN`) the NP shape constants,
 ``resumTNP_b_qqDS``, ``resumTransition1/3`` and ``kappa_R`` / ``kappa_F`` are
@@ -119,6 +122,12 @@ _CONFLICTS = (
         "a matching transition point",
         lambda names: any(n.startswith("resumTransition") for n in names),
     ),
+    (
+        # the EW ISR templates (pythiaew_ISR, setupRabbit --isrUnc)
+        r"ew.*_isr",
+        "a QED ISR order step",
+        lambda names: any(n.startswith(adp.QED_KAPPA_PREFIX_OUT) for n in names),
+    ),
 )
 
 
@@ -203,6 +212,7 @@ class SCETlibADParamModel(ParamModel):
         scale_envelope_response="linear",
         scale_envelope_points=3,
         fo_muf_poly=None,
+        qed_nuisances=None,
         **kwargs,
     ):
         """
@@ -238,7 +248,8 @@ class SCETlibADParamModel(ParamModel):
         xparam_default
             ``name=value,...`` shifting the fit start (and the prior mean) off
             the anchor, for injection / closure tests; reparametrised names are
-            in theta units. The ratio denominator always stays the anchor.
+            in theta units and must be fitted. The ratio denominator always
+            stays the anchor.
         pdf_coeff_scale
             Confidence-level convention for the PDF eigenvector coefficients:
             the fitted ``pdfEig{i}`` is a unit nuisance theta and SCETlib is
@@ -253,6 +264,14 @@ class SCETlibADParamModel(ParamModel):
             records none is refused. ``"cache"``: the cache's own build point.
             The ratio is 1 at the start either way, so a wrong anchor is
             invisible prefit; ``"cache"`` is logged loudly.
+        qed_nuisances
+            ``top2`` (default): on a cache with QED order-step multipliers, float
+            the two highest steps below the central order as ``qedStep_<step>``
+            = kappa - 1 ~ N(0, 1), group ``qedOrder``: NLL' -> ``nll``,
+            ``nllp``; NNLL -> ``nllp``, ``mix``. theta = -1 drops that step's
+            increment, +1 doubles it. ``none``: no QED order nuisance. A card
+            carrying EW ISR templates (``pythiaew_ISR``) is refused when a step
+            floats.
         anchor_override
             ``name=value,...`` supplying a central value the correction does not
             record (e.g. an NP coefficient compiled into SCETlib with no runtime
@@ -319,6 +338,9 @@ class SCETlibADParamModel(ParamModel):
                 name=adp.SCALE_ENVELOPE_STEM,
                 response=str(scale_envelope_response),
             )
+
+        # ---- QED order-step nuisances on the tape (qed_kappa caches only).
+        self._resolve_qed_steps(qed_nuisances)
 
         # ---- Parameter registration. Everything the fit does NOT expose stays
         # pinned at the anchor, so the SCETlib vector is always complete.
@@ -400,6 +422,53 @@ class SCETlibADParamModel(ParamModel):
             "SCETlibADParamModel calls into SCETlib through tf.py_function, "
             "which XLA cannot compile. Re-run with --jitCompile off "
             f"(got --jitCompile {opt}" + (", dense input)." if not sparse else ").")
+        )
+
+    def _resolve_qed_steps(self, qed_nuisances):
+        """Set ``self._qed_selected``, the QED order steps the fit floats."""
+        rule = "top2" if qed_nuisances is None else str(qed_nuisances).strip().lower()
+        if rule not in ("top2", "none"):
+            raise ValueError(
+                f"SCETlibADParamModel: qed_nuisances={qed_nuisances!r}; use "
+                f"'top2' or 'none'."
+            )
+        present = tuple(
+            adp.qed_step_of(n) for n in self.rabbit_names if adp.qed_step_of(n)
+        )
+        qed_conf = self._cache_config().get(adp.QED_SECTION)
+        self._qed_rule = rule
+        self._qed_selected = ()
+        if not present:
+            if rule == "top2" and adp.qed_kappa_requested(qed_conf):
+                raise ValueError(
+                    "SCETlibADParamModel: the cache's runcard sets [QED] "
+                    "qed_kappa, but the cache registers no qed_kappa_* "
+                    "parameters (built by a SCETlib without the order-step "
+                    "multipliers). Rebuild the cache, or pass qed_nuisances=none."
+                )
+            if adp.qed_is_on(qed_conf):
+                print(
+                    "[SCETlibADParamModel] note: the cache computes QED ISR "
+                    "without order-step multipliers; qed_nuisances is inactive.",
+                    flush=True,
+                )
+            return
+        if rule == "none":
+            return
+        selected = present[-2:]
+        if "ll" in selected:
+            raise ValueError(
+                f"SCETlibADParamModel: at a QED central order of "
+                f"{adp.qed_effective(qed_conf)['qed_isr']!r}, top2 would float "
+                f"qedStep_ll, the whole leading QED effect, which is degenerate "
+                f"with alpha_s. Use an NLL' or NNLL cache, or qed_nuisances=none."
+            )
+        self._qed_selected = selected
+        print(
+            f"[SCETlibADParamModel] floating QED order steps "
+            f"{[adp.qed_step_name(x) for x in selected]}; the other steps are "
+            f"held at kappa = 1.",
+            flush=True,
         )
 
     def _setup_binning(self, indata, Q_lo, Q_hi):
@@ -538,6 +607,17 @@ class SCETlibADParamModel(ParamModel):
                 f"cache's parameter set {available}. A parameter can only be "
                 f"fitted if the runcard declared it before the rules were built."
             )
+        # The QED order steps are set by qed_nuisances, not fit_params.
+        qed_sel = {adp.qed_step_name(x) for x in self._qed_selected}
+        unselected = [n for n in requested if adp.qed_step_of(n) and n not in qed_sel]
+        if unselected and _as_name_tuple(fit_params) not in ((), ("all",)):
+            raise ValueError(
+                f"SCETlibADParamModel: fit_params names {unselected}, which "
+                f"qed_nuisances={self._qed_rule} does not float."
+            )
+        requested = tuple(
+            n for n in requested if adp.qed_step_of(n) is None or n in qed_sel
+        ) + tuple(n for n in available if n in qed_sel and n not in requested)
         # Naming the scales in fit_params overrides DEFAULT_FROZEN; together
         # with the envelope that would count the same uncertainty twice.
         if self._env_spec is not None:
@@ -622,9 +702,7 @@ class SCETlibADParamModel(ParamModel):
                 if name.startswith(adp.PDF_PREFIX_OUT):
                     self._rp_scale[i] = self.pdf_coeff_scale
         self._reparametrised = tuple(
-            n
-            for n, f in zip(self._scetlib_order, ~self._rp_id | (self._rp_scale != 1.0))
-            if f
+            n for n in self._scetlib_order if self._fit_value_is_theta(n)
         )
 
         # Start values: the anchor, optionally shifted for injection tests.
@@ -655,11 +733,18 @@ class SCETlibADParamModel(ParamModel):
             )
         # Envelope nuisances: unit nuisances centred on zero (the anchor).
         defaults = np.concatenate([defaults, np.zeros(len(self._env_names))])
-        for name, val in _parse_kv(xparam_default).items():
+        shifts = _parse_kv(xparam_default)
+        for name, val in shifts.items():
             if name not in available and name not in self._env_names:
                 raise KeyError(f"xparam_default: unknown parameter {name!r}")
             if name in self._param_order:
                 defaults[self._param_order.index(name)] = val
+            elif self._fit_value_is_theta(name):
+                raise ValueError(
+                    f"xparam_default: {name} is not fitted, and its value would be "
+                    f"theta for a fitted parameter but physical for a held one. "
+                    f"Fit it to shift its start."
+                )
             else:
                 # not fitted: pin the held value at the shifted point
                 self._p_base[available.index(name)] = val
@@ -668,11 +753,11 @@ class SCETlibADParamModel(ParamModel):
                     f"to a NON-fitted parameter; it is pinned there, not floated.",
                     flush=True,
                 )
-        if xparam_default and self._reparametrised:
+        in_theta = [n for n in shifts if n in self._reparametrised]
+        if in_theta:
             print(
-                "[SCETlibADParamModel] NB xparam_default for "
-                f"{list(self._reparametrised)} is in THETA units (unit nuisance), "
-                "not physical units.",
+                f"[SCETlibADParamModel] NB xparam_default for {in_theta} is in "
+                "THETA units (unit nuisance), not physical units.",
                 flush=True,
             )
         if xparam_default:
@@ -704,6 +789,9 @@ class SCETlibADParamModel(ParamModel):
         eigs = adp.pdf_group(self._param_order)
         if eigs:
             groups["pdfEig"] = eigs
+        qed_steps = adp.qed_step_group(self._param_order)
+        if qed_steps:
+            groups[adp.QED_ORDER_GROUP] = qed_steps
         self.param_impact_groups = {k: v for k, v in groups.items() if v}
 
     def _setup_priors(self, priors, prior_sigmas):
@@ -719,6 +807,14 @@ class SCETlibADParamModel(ParamModel):
                 f"carry an N(0,1) constraint by construction. Pass priors=1 (the "
                 f"registry gives every TNP sigma=1 and leaves the lambdas free), "
                 f"or drop them from fit_params."
+            )
+        qed_steps = adp.qed_step_group(self._param_order)
+        if qed_steps and not priors:
+            raise ValueError(
+                f"SCETlibADParamModel: the QED order-step nuisance(s) "
+                f"{list(qed_steps)} are being fitted but priors are off. They are "
+                f"N(0, 1) by construction (theta = kappa - 1, |theta| = 1 = the "
+                f"whole step). Pass priors=1, or qed_nuisances=none."
             )
         if not priors:
             return
@@ -920,6 +1016,12 @@ class SCETlibADParamModel(ParamModel):
                 )
                 + "\nRebuild the cache from the correction's runcard, or the "
                 "card from a histmaker using the cache's."
+                + (
+                    "\n    [QED]: an absent section or key reads as QED off / "
+                    "SCETlib's default."
+                    if any(str(r[0]).startswith(adp.QED_SECTION + ".") for r in refuse)
+                    else ""
+                )
             )
 
         if source == "cache":
@@ -1106,6 +1208,13 @@ class SCETlibADParamModel(ParamModel):
     # =========================================================================
     # evaluation
     # =========================================================================
+
+    def _fit_value_is_theta(self, name):
+        """Whether a fitted *name*'s value is a theta mapped to its SCETlib value
+        (params.REPARAM, or the PDF coefficient scale), not that value itself."""
+        if adp.reparam(name) is not None:
+            return True
+        return name.startswith(adp.PDF_PREFIX_OUT) and self.pdf_coeff_scale != 1.0
 
     def _physical(self, theta):
         """SCETlib-block fit values -> the PHYSICAL values SCETlib expects.
