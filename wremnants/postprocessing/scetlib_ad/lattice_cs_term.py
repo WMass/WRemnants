@@ -54,7 +54,6 @@ overrides. Requires SCETlib with ``DrellYan.gamma_nu_points`` (scetlib-cms branc
 gamma-nu-points).
 """
 
-import inspect
 import os
 
 import numpy as np
@@ -468,82 +467,15 @@ def _make_mapping_class():
     return LatticeCSTermMapping
 
 
-def _find_fitter():
-    """The rabbit Fitter calling set_expectations (Fitter.arm_regularizers), or None."""
-    fr = inspect.currentframe()
-    try:
-        f = fr.f_back
-        for _ in range(8):
-            if f is None:
-                return None
-            obj = f.f_locals.get("self")
-            if obj is not None and hasattr(obj, "tau") and hasattr(obj, "regularizers"):
-                return obj
-            f = f.f_back
-    finally:
-        del fr
-    return None
-
-
-def _is_scetlib_model(m):
-    return hasattr(m, "scetlib_full_vector_tf")
-
-
-def resolve_scetlib_model(pm):
-    """(the SCETlibADParamModel, its index in pm.param_models or None) for a plain or composite param model.
-
-    A rabbit ``CompositeParamModel`` (the saturated test wraps the analysis model in one) is accepted when EXACTLY ONE
-    of its direct submodels carries ``scetlib_full_vector_tf``; anything else (none, two, a composite nested inside a
-    composite) is refused rather than guessed.
-    """
-    if _is_scetlib_model(pm):
-        return pm, None
-    subs = getattr(pm, "param_models", None)
-    if subs is None:
-        raise ValueError(
-            f"LatticeCSTerm: the fitter's param model ({type(pm).__name__}) is neither SCETlibADParamModel nor a "
-            "CompositeParamModel containing one"
-        )
-    hits = [i for i, m in enumerate(subs) if _is_scetlib_model(m)]
-    nested = [i for i, m in enumerate(subs) if hasattr(m, "param_models")]
-    if len(hits) != 1 or nested:
-        raise ValueError(
-            f"LatticeCSTerm: composite param model with {len(hits)} SCETlib submodel(s) and {len(nested)} nested "
-            "composite(s); exactly one SCETlib submodel and no nesting is supported"
-        )
-    return subs[hits[0]], hits[0]
-
-
-class _Recorder:
-    """Stands in for one submodel inside a call of the composite's OWN compute(): records the vector it is handed."""
-
-    def __init__(self, m):
-        self.npoi, self.npou, self.nparams = m.npoi, m.npou, m.nparams
-        self.seen = None
-
-    def compute(self, mparam, full=False):
-        self.seen = mparam
-        return 1.0
-
-
-def submodel_vector(composite, k, param):
-    """The native [poi | pou] vector the composite hands submodel ``k``, obtained by running the composite class's
-    own ``compute`` on recorders (so the permutation is the composite's, not a re-derivation of it).
-    """
-    import types
-
-    recs = [_Recorder(m) for m in composite.param_models]
-    proxy = types.SimpleNamespace(
-        param_models=recs, npoi=composite.npoi, npou=composite.npou
-    )
-    type(composite).compute(proxy, param)
-    return recs[k].seen
-
-
 def _make_regularizer_class():
     import tensorflow as tf
 
     from rabbit.regularization.regularizer import Regularizer
+    from wremnants.postprocessing.scetlib_ad.param_model import (
+        find_fitter,
+        resolve_scetlib_model,
+        submodel_vector,
+    )
 
     class LatticeCSTerm(Regularizer):
         """1/2 (chi2_lat - offset) / exp(2 tau), gamma_zeta from SCETlib at p_full; see the module docstring."""
@@ -662,7 +594,7 @@ def _make_regularizer_class():
             )
 
         def set_expectations(self, initial_params, initial_observables, parms=None):
-            fitter = _find_fitter()
+            fitter = find_fitter()
             pm = getattr(fitter, "param_model", None) if fitter is not None else None
             if pm is None:
                 pm = self.param_model_override
