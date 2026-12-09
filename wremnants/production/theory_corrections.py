@@ -8,13 +8,13 @@ import numpy as np
 import ROOT
 from scipy.interpolate import make_smoothing_spline
 
+from wremnants import vacuum_polarization
 from wremnants.production import generator_level_definitions, helicity_utils
 from wremnants.production.correctionsTensor_helper import (
     makeCorrectionsTensor,
 )
 from wremnants.utilities import binning, common, samples, theory_utils
 from wremnants.utilities.io_tools import base_io
-from wremnants.vacuum_polarization import load_vacuum_polarization
 from wums import boostHistHelpers as hh
 from wums import logging
 
@@ -465,11 +465,7 @@ def define_theory_weights_and_corrs(
         df = generator_level_definitions.define_lhe_vars(df)
 
     vp_table = getattr(args, "dyVacuumPolarization", None)
-    if (
-        vp_table
-        and dataset_name in samples.zprocs_emu_minnlo
-        and dataset_name.startswith(("Zmumu2to10", "Zmumu10to50"))
-    ):
+    if vp_table and vacuum_polarization.applies_to_dataset(dataset_name):
         if not df.HasColumn("massVlhe"):
             raise ValueError(
                 f"{dataset_name}: DY vacuum polarization requires the LHE dimuon mass"
@@ -484,7 +480,7 @@ def define_theory_weights_and_corrs(
                 f"{dataset_name}: cannot combine DY vacuum polarization with central "
                 f"EW correction {args.theoryCorr[0]}"
             )
-        vp = load_vacuum_polarization(vp_table)
+        vp = vacuum_polarization.load_vacuum_polarization(vp_table)
         logger.info(
             f"Applying SCETlib continuum photon rate to {dataset_name} "
             f"using {vp_table} (sha256 {vp.sha256})"

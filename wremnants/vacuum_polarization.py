@@ -14,12 +14,21 @@ from pathlib import Path
 
 import numpy as np
 
+from wremnants.utilities import samples
+
 DEFAULT_TABLE = (
     Path(__file__).resolve().parents[1]
     / "wremnants-data/data/TheoryCorrections"
     / "photon_vp_0p2to20000.csv"
 )
 REFERENCE_MASS_GEV = 91.1876
+
+
+def applies_to_dataset(dataset_name):
+    """Apply the continuum correction to registered 2–10 and 10–50 GeV dimuon DY."""
+    return dataset_name in samples.zprocs_emu_minnlo and dataset_name.startswith(
+        ("Zmumu2to10", "Zmumu10to50")
+    )
 
 
 @dataclass(frozen=True)

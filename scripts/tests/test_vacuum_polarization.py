@@ -7,7 +7,11 @@ from pathlib import Path
 
 import numpy as np
 
-from wremnants.vacuum_polarization import REFERENCE_MASS_GEV, load_vacuum_polarization
+from wremnants.vacuum_polarization import (
+    REFERENCE_MASS_GEV,
+    applies_to_dataset,
+    load_vacuum_polarization,
+)
 
 
 class TestVacuumPolarization(unittest.TestCase):
@@ -26,6 +30,28 @@ class TestVacuumPolarization(unittest.TestCase):
             comments="",
             delimiter=",",
         )
+
+    def test_dataset_selection(self):
+        self.assertTrue(applies_to_dataset("Zmumu10to50_2016PostVFP"))
+        for name in (
+            "Zmumu2to10_unregistered",
+            "Zmumu_2016PostVFP",
+            "Zee10to50_2017H",
+            "Zmumu0p2to2_2016PostVFP",
+            "Wplusmunu_2016PostVFP",
+            "SingleMuon_2016PostVFP",
+        ):
+            with self.subTest(dataset=name):
+                self.assertFalse(applies_to_dataset(name))
+
+    @unittest.skipUnless(importlib.util.find_spec("ROOT"), "requires PyROOT")
+    def test_low_mass_production_datasets(self):
+        from wremnants.production.datasets.datasetDict_2016PostVFP import dataDict
+
+        # Both 2–10 GeV scale choices must be selected once available for production.
+        for name in ("Zmumu2to10_2016PostVFP", "Zmumu2to10DefaultScales_2016PostVFP"):
+            with self.subTest(dataset=name):
+                self.assertEqual(applies_to_dataset(name), name in dataDict)
 
     def test_rate_and_domain(self):
         self.write_table(self.q, np.sqrt(self.weight), self.weight)
