@@ -8,6 +8,13 @@ lumicsv_mu = f"{common.data_dir}/bylsoutput_2026_LowPU.csv"
 lumicsv_el = f"{common.data_dir}/TODO_bylsoutput_HLT_EG_2026.csv"
 
 
+# POWHEG stage-3 integrations for the 13.6 TeV MiNNLO pdf3 gridpacks, in pb.
+# Use the corresponding same-boson value for the e and tau placeholders.
+_Z_XSEC = 2103.8
+_WPLUS_XSEC = 12293.0
+_WMINUS_XSEC = 9134.3
+
+
 def _pu5_signal_paths(process):
     sample = f"{process}_H2ErratumFix_TuneCP5_13p6TeV-powhegMiNNLO-pythia8-photos"
     return {
@@ -25,6 +32,7 @@ dataDict = {
             "{BASE_PATH}/LowPU2026/Data/Muon",
         ],
         "group": "Data",
+        "limit_files_by_run": True,
         "lumicsv": lumicsv_mu,
         "lumijson": lumijson,
     },
@@ -36,64 +44,61 @@ dataDict = {
         "lumicsv": lumicsv_el,
         "lumijson": lumijson,
     },
-    # Signal cross sections are from the POWHEG stage-3 integration
-    # (pwg-st3-*-stat.dat) in the 13.6 TeV MiNNLO pdf3 gridpacks on CVMFS.
     "Zmumu": {
         **_pu5_signal_paths("DYJetsToMuMu"),
-        "xsec": 2103.8,
+        "xsec": _Z_XSEC,
         "group": "Zmumu",
     },
     "Zee": {
         "filepaths": [
             "{BASE_PATH}/{ERA}/TODO_DYJetsToEE",
         ],
-        # The dielectron gridpack uses the same integration as the dimuon gridpack.
-        "xsec": 2103.8,
+        "xsec": _Z_XSEC,
         "group": "Zee",
     },
     "Wplusmunu": {
         **_pu5_signal_paths("WplusJetsToMuNu"),
-        "xsec": 12293.0,
+        "xsec": _WPLUS_XSEC,
         "group": "Wmunu",
     },
     "Wminusmunu": {
         **_pu5_signal_paths("WminusJetsToMuNu"),
-        "xsec": 9134.3,
+        "xsec": _WMINUS_XSEC,
         "group": "Wmunu",
     },
     "Wplusenu": {
         "filepaths": [
             "{BASE_PATH}/{ERA}/TODO_WplusJetsToENu",
         ],
-        "xsec": common.xsec_WplusJetsToLNu,
+        "xsec": _WPLUS_XSEC,
         "group": "Wenu",
     },
     "Wminusenu": {
         "filepaths": [
             "{BASE_PATH}/{ERA}/TODO_WminusJetsToENu",
         ],
-        "xsec": common.xsec_WminusJetsToLNu,
+        "xsec": _WMINUS_XSEC,
         "group": "Wenu",
     },
     "Ztautau": {
         "filepaths": [
             "{BASE_PATH}/{ERA}/TODO_DYJetsToTauTau",
         ],
-        "xsec": common.xsec_DYJetsToLL,
+        "xsec": _Z_XSEC,
         "group": "Ztautau",
     },
     "Wplustaunu": {
         "filepaths": [
             "{BASE_PATH}/{ERA}/TODO_WplusJetsToTauNu",
         ],
-        "xsec": common.xsec_WplusJetsToLNu,
+        "xsec": _WPLUS_XSEC,
         "group": "Wtaunu",
     },
     "Wminustaunu": {
         "filepaths": [
             "{BASE_PATH}/{ERA}/TODO_WminusJetsToTauNu",
         ],
-        "xsec": common.xsec_WminusJetsToLNu,
+        "xsec": _WMINUS_XSEC,
         "group": "Wtaunu",
     },
     "WWTo2L2Nu": {

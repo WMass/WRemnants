@@ -1,4 +1,5 @@
 import hist
+import mplhep as hep
 from matplotlib import colormaps
 
 from wremnants.postprocessing import syst_tools
@@ -337,6 +338,9 @@ groups = Datagroups(
     filterGroups=args.procFilters,
     excludeGroups=args.excludeProcs,
 )
+
+if groups.era == "2026_LowPU":
+    hep.rcParams.label.com = 13.6
 
 if not args.fineGroups:
     if groups.mode in styles.process_supergroups:
