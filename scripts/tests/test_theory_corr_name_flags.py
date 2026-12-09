@@ -170,16 +170,29 @@ def test_separator_default_underscore():
     assert th.corr_hist_name == f"{suffixed}_Corr"
 
 
+LEGACY = ["scetlib_dyturbo", "scetlib_dyturboCT18ZVars", "scetlib_dyturboCT18Z_pdfas"]
+
+
 def test_separator_from_stored_keys():
     # older files store `nominal_<generator>Corr`
-    legacy = [
-        "scetlib_dyturbo",
-        "scetlib_dyturboCT18ZVars",
-        "scetlib_dyturboCT18Z_pdfas",
-    ]
+    legacy = LEGACY
     th, dg = make_helper(legacy, stored=["nominal", "nominal_scetlib_dyturboCorr"])
     assert th.corr_hist_name == "scetlib_dyturboCorr"
     th.add_pdf_alphas_variation(noi=True)
     assert dg.calls == ["scetlib_dyturboCT18Z_pdfasCorrByHelicity"]
     th, _ = make_helper([NOMINAL], stored=["nominal", f"nominal_{NOMINAL}_Corr"])
     assert th.corr_hist_name == f"{NOMINAL}_Corr"
+
+
+def test_separator_without_central_hist():
+    # skimmed inputs that keep only the alphaS hist of the correction
+    legacy_as = "nominal_scetlib_dyturboCT18Z_pdfasCorrByHelicity"
+    th, dg = make_helper(LEGACY, stored=["nominal", legacy_as])
+    th.add_pdf_alphas_variation(noi=True)
+    assert dg.calls == ["scetlib_dyturboCT18Z_pdfasCorrByHelicity"]
+    corrs = [NOMINAL, f"{NOMINAL}_pdfas"]
+    th, dg = make_helper(
+        corrs, stored=["nominal", f"nominal_{NOMINAL}_pdfas_CorrByHelicity"]
+    )
+    th.add_pdf_alphas_variation(noi=True)
+    assert dg.calls == [f"{NOMINAL}_pdfas_CorrByHelicity"]

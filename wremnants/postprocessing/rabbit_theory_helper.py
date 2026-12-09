@@ -203,13 +203,16 @@ class TheoryHelper(object):
                 logger.warning(e)
 
     def _stored_corr_sep(self, generator):
-        """ "" if only `<generator>Corr` is stored (older files), else "_"."""
-        key = f"{self.datagroups.nominalName}_{generator}_Corr"
-        old_key = key.removesuffix("_Corr") + "Corr"
-        outputs = [r.get("output", {}) for r in self.datagroups.results.values()]
-        if any(old_key in o for o in outputs) and not any(key in o for o in outputs):
-            return ""
-        return "_"
+        """ "" if the stored correction hists of `generator` are named `<...>Corr`
+        (older files) rather than `<...>_Corr`, else "_"."""
+        prefix = f"{self.datagroups.nominalName}_{generator}"
+        tails = [
+            k[len(prefix) :]
+            for r in self.datagroups.results.values()
+            for k in r.get("output", {})
+            if k.startswith(prefix) and "Corr" in k[len(prefix) :]
+        ]
+        return "" if tails and not any("_Corr" in t for t in tails) else "_"
 
     def set_minnlo_unc(self, minnloUnc):
         self.minnlo_unc = minnloUnc
