@@ -177,6 +177,9 @@ def make_subparsers(parser, argv=None):
     )
 
     tmpKnownArgs, _ = parser.parse_known_args(argv)
+    if "wwidth" in tmpKnownArgs.noi:
+        parser.set_defaults(widthVariationW=["48", "36"])
+
     subparserName = tmpKnownArgs.analysisMode
     if subparserName is None:
         return parser
@@ -609,8 +612,8 @@ def make_parser(parser=None, argv=None):
     parser.add_argument(
         "--fitresultResult",
         type=str,
-        default="asimov",
-        help="Use fit result from this file (e.g. for making a theory fit).",
+        default=None,
+        help="Select a named result in --fitresult. Defaults to the data result with --realData and the Asimov result otherwise.",
     )
     parser.add_argument(
         "--fakerateAxes",
@@ -3631,10 +3634,6 @@ if __name__ == "__main__":
     args.fakeEstimation = default_fake_estimation(args)
     logger.info(f"Fake estimation mode: {args.fakeEstimation}")
 
-    if "wwidth" in args.noi:
-        parser = parsing.set_parser_default(parser, "widthVariationW", ["48", "36"])
-        args = parser.parse_args()
-
     isUnfolding = args.analysisMode == "unfolding"
     isTheoryAgnostic = args.analysisMode in [
         "theoryAgnosticNormVar",
@@ -3696,10 +3695,9 @@ if __name__ == "__main__":
                 "Theoryfit for more than one channels is currently experimental"
             )
 
-        if args.fitresultResult is not None:
-            result_key = None if args.realData else "asimov"
-        else:
-            result_key = args.fitresultResult
+        result_key = args.fitresultResult
+        if result_key is None and not args.realData:
+            result_key = "asimov"
 
         fitresult, fitresult_meta = rabbit.io_tools.get_fitresult(
             args.fitresult[0], meta=True, result=result_key

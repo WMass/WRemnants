@@ -32,7 +32,7 @@ logger = logging.child_logger(__name__)
 
 class Datagroups(object):
     lumi_uncertainties = {
-        "2016RreVFP": 1.012,
+        "2016PreVFP": 1.012,
         "2016PostVFP": 1.012,
         "2017": 1.023,
         "2017G": 1.019,
