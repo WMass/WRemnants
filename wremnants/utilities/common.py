@@ -66,7 +66,7 @@ calib_filepaths = {
     "data_resofile": f"{calib_dir}/sigmaDATA_LBL_JYZ.root",
     "tflite_file": f"{calib_dir}/muon_response.tflite",
     # 'tflite_file': f"{calib_dir}/muon_response_nosmearing.tflite"
-    "kaon_tflite_file": f"{calib_dir}/kaon_response.tflite",
+    "kaon_tflite_file": f"{calib_dir}/kaon_response_v1.tflite",
 }
 closure_filepaths = {
     "parametrized": f"{closure_dir}/parametrizedClosureZ_ORkinweight_binsel_MCstat_fullres.root",
@@ -95,6 +95,19 @@ muonEfficiency_standaloneNumberOfValidHits = (
 )
 
 
+# nominal histogram with an extra MC-stat fold axis (histmaker --mcStatFolds),
+# read by setupRabbit.py --mcStatFolds
+mc_stat_fold_axis_name = "mcStatFold"
+mc_stat_fold_syst_name = "mcStatFolds"
+
+
+def sum_mc_stat_folds(h):
+    """`h` summed over its MC-stat fold axis, if it has one."""
+    if mc_stat_fold_axis_name in h.axes.name:
+        return h[{mc_stat_fold_axis_name: sum}]
+    return h
+
+
 def hist_name(baseName, syst=""):
     if baseName != "x" and (syst == ""):
         return baseName
@@ -112,6 +125,7 @@ analysis_mode_map = {
     "mw_with_mu_eta_pt.py": "w_mass",
     "mw_lowPU.py": "w_lowpu",
     "mz_lowPU.py": "z_lowpu",
+    "mz_5TeV.py": "z_lowpu",
 }
 
 

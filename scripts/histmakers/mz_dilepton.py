@@ -13,15 +13,19 @@ import ROOT
 
 import narf
 from wremnants.production import (
+    mcstat_folds,
     muon_calibration,
     muon_efficiencies_binned,
+    muon_efficiencies_cvh,
     muon_efficiencies_smooth,
     muon_prefiring,
     muon_selections,
+    nano_compat,
     pileup,
     systematics,
     theory_corrections,
     theoryAgnostic_tools,
+    top_corrections,
     unfolding_tools,
     vertex,
 )
@@ -88,6 +92,16 @@ parser.add_argument(
     help="Apply quark-mass correction generators as additional theory variations.",
 )
 parser.add_argument(
+    "--responseGenBinning",
+    type=str,
+    default="none",
+    choices=["none", "theoryCorr"],
+    help="With 'theoryCorr', also write a response matrix on the gen grid of the "
+    "first --theoryCorr file ('nominal_<level>_yieldsResponse', reco x gen, and the "
+    "gen total '<level>_response'), next to the unchanged --unfoldingAxes binning. "
+    "Requires --unfolding --poiAsNoi.",
+)
+parser.add_argument(
     "--splitSampleInN",
     type=int,
     default=-1,
@@ -117,6 +131,21 @@ parser.add_argument(
     default=12345,
     help="Random seed for jackknifing procedure",
 )
+parser.add_argument(
+    "--cvhEfficiencyHists",
+    action="store_true",
+    help="""Make single-muon histograms of the (uncorrected) kinematics split by CVH refit pass/fail,
+    to measure the CVH refit efficiency in data and MC (residual effects on top of the glued-module SF).
+    Requires '--muonCorrData none --muonCorrMC none' (and preferably --noSmearing), otherwise muons with a
+    failed refit are removed by the selection and the failing bin is empty.""",
+)
+parser.add_argument(
+    "--cvhEfficiencyBranchMC",
+    type=str,
+    default="cvhideal",
+    choices=["cvhideal", "cvh"],
+    help="CVH refit branch used to define pass/fail in MC ('cvh' is always used in data). The default matches the refit actually applied to MC in the analysis (ideal geometry)",
+)
 parser = parsing.set_parser_default(
     parser, "aggregateGroups", ["Diboson", "Top", "Wtaunu", "Wmunu"]
 )
@@ -128,8 +157,40 @@ args = parser.parse_args()
 
 logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
 
+if args.responseGenBinning != "none" and not args.unfolding:
+    raise ValueError("--responseGenBinning needs --unfolding")
+
 if args.dxybsVeto > 0 and args.dxybsVeto < args.dxybs:
     raise ValueError("When using together '--dxybsVeto X --dxybs Y' it must be X > Y.")
+
+if args.cvhEfficiencyHists and (
+    args.muonCorrData != "none" or args.muonCorrMC != "none"
+):
+    # the momentum corrections are built on the CVH refit, so a muon whose refit
+    # failed gets a garbage corrected pt and is thrown away by the selection: the
+    # CVH-failing bin would then be empty by construction
+    raise ValueError(
+        "'--cvhEfficiencyHists' requires '--muonCorrData none --muonCorrMC none', "
+        f"got --muonCorrData {args.muonCorrData} --muonCorrMC {args.muonCorrMC}"
+    )
+
+if args.cvhEfficiencyHists and args.requirePixelHits:
+    # Muon_cvhNValidPixelHits is 0 when the refit failed, same bias as above
+    raise ValueError("'--cvhEfficiencyHists' is incompatible with '--requirePixelHits'")
+
+if args.cvhEfficiencyHists and args.cvhBadModules == "veto":
+    # the veto removes exactly the regions this histogram is meant to measure
+    logger.warning(
+        "'--cvhEfficiencyHists' is measuring the bad modules, disabling their veto "
+        "(pass '--cvhBadModules none' explicitly to silence this)"
+    )
+    args.cvhBadModules = "none"
+
+if args.cvhEfficiencyHists and (args.pt[1] > 25.0 or args.pt[2] < 65.0):
+    logger.warning(
+        f"The muon pt selection ({args.pt[1]}, {args.pt[2]}) does not cover the full pt range "
+        "of the CVH efficiency histograms (25, 65), use e.g. '--pt 40 25 65' to fill it"
+    )
 
 thisAnalysis = (
     ROOT.wrem.AnalysisType.Dilepton
@@ -144,7 +205,7 @@ datasets = getDatasets(
     filt=args.filterProcs,
     excl=args.excludeProcs,
     aux=args.auxiliaryProcs,
-    nanoVersion="v9",
+    nanoVersion=args.nanoVersion,
     base_path=args.dataPath,
     extended="msht20an3lo" not in args.pdfs,
     oneMCfileEveryN=args.oneMCfileEveryN,
@@ -348,6 +409,32 @@ if args.unfolding:
             "mass_max": mass_max,
         }
 
+    response_gen_edges = None
+    response_corr_edges = None
+    if args.responseGenBinning == "theoryCorr":
+        if not args.theoryCorr or not args.poiAsNoi:
+            raise ValueError(
+                "--responseGenBinning theoryCorr needs --theoryCorr and --poiAsNoi "
+                "(the reco x gen histogram only exists in the poi-as-noi path)"
+            )
+        # The correction is applied as a bin lookup on its own grid, so a response
+        # on that grid folds a prediction of the same correction exactly. qT keeps
+        # the correction's full range; |Y| stops at the gen acceptance edge.
+        response_corr_edges = theory_corrections.get_corr_grid_edges(
+            args.theoryCorr[0], "Z"
+        )
+        y_max = max(all_axes["yll"].edges)
+        abs_y_edges = [e for e in response_corr_edges["absY"] if e <= y_max + 1e-9]
+        if abs(abs_y_edges[-1] - y_max) > 1e-9:
+            raise ValueError(
+                f"The |Y| acceptance edge {y_max} is not an edge of the absY grid of "
+                f"{args.theoryCorr[0]}"
+            )
+        response_gen_edges = {
+            "ptVGen": list(response_corr_edges["qT"]),
+            "absYVGen": abs_y_edges,
+        }
+
     unfolder_z = unfolding_tools.UnfolderZ(
         reco_axes_edges={a: all_axes[a].edges for a in args.axes},
         unfolding_axes_names=args.unfoldingAxes,
@@ -355,6 +442,8 @@ if args.unfolding:
         poi_as_noi=args.poiAsNoi,
         fitresult=args.fitresult,
         cutsmap=cutsmap,
+        response_gen_edges=response_gen_edges,
+        response_corr_edges=response_corr_edges,
     )
 
     if not args.poiAsNoi:
@@ -445,6 +534,7 @@ diff_weights_helper = (
     scale_e=args.scale_e,
     scale_M=args.scale_M,
     make_uncertainty_helper=True,
+    smearing=not args.noSmearing,
 )
 z_non_closure_parametrized_helper, z_non_closure_binned_helper = (
     muon_calibration.make_Z_non_closure_helpers(
@@ -457,17 +547,29 @@ mc_calibration_helper, data_calibration_helper, calibration_uncertainty_helper =
 )
 
 closure_unc_helper = muon_calibration.make_closure_uncertainty_helper(
-    common.closure_filepaths["parametrized"]
+    common.closure_filepaths["parametrized"],
+    scale_var_method=args.muonScaleVariation,
+    smearing=not args.noSmearing,
 )
 closure_unc_helper_A = muon_calibration.make_uniform_closure_uncertainty_helper(
-    0, common.correlated_variation_base_size["A"]
+    0,
+    common.correlated_variation_base_size["A"],
+    scale_var_method=args.muonScaleVariation,
+    smearing=not args.noSmearing,
 )
 closure_unc_helper_M = muon_calibration.make_uniform_closure_uncertainty_helper(
-    2, common.correlated_variation_base_size["M"]
+    2,
+    common.correlated_variation_base_size["M"],
+    scale_var_method=args.muonScaleVariation,
+    smearing=not args.noSmearing,
 )
 
 smearing_helper, smearing_uncertainty_helper = (
-    (None, None) if args.noSmearing else muon_calibration.make_muon_smearing_helpers()
+    (None, None)
+    if args.noSmearing
+    else muon_calibration.make_muon_smearing_helpers(
+        scale_var_method=args.muonScaleVariation,
+    )
 )
 
 smearinggradhelper = muon_calibration.make_smearing_grad_helper()
@@ -533,10 +635,18 @@ if args.quarkMassCorr:
         corr_helpers.setdefault(proc, {})
         corr_helpers[proc].update(helper_map)
 
+# recoil calibration inputs and validation histograms (--recoilHists), as in the W-like
+recoilHelper = None
+if args.recoilHists and not args.noRecoil:
+    from wremnants.production import recoil_tools
+
+    recoilHelper = recoil_tools.Recoil("highPU", args, flavor="mumu")
+
 
 def build_graph(df, dataset):
     logger.info(f"build graph for dataset: {dataset.name}")
     results = []
+    df = nano_compat.define_nano_compat(df, args.nanoVersion)
     isW = dataset.name in samples.wprocs
     isZ = dataset.name in samples.zprocs
     isWorZ = isW or isZ
@@ -647,6 +757,13 @@ def build_graph(df, dataset):
     df = muon_calibration.define_corrected_muons(
         df, cvh_helper, jpsi_helper, args, dataset, smearing_helper, bias_helper
     )
+
+    if args.cvhBadModules == "veto":
+        # CVH refit efficiency holes (badly aligned modules, incl. TIB-L2 detId
+        # 369141860): remove the affected (eta,phi') rectangles from data and MC
+        # alike, so the data-only refit inefficiency needs no correction.
+        # Disabled by the checks above when measuring that inefficiency.
+        df = muon_efficiencies_cvh.apply_bad_module_veto(df, etaCut=args.vetoRecoEta)
 
     df = muon_selections.select_veto_muons(
         df,
@@ -906,35 +1023,34 @@ def build_graph(df, dataset):
             )
             weight_expr += "*weight_fullMuonSF_withTrackingReco"
 
-        # prepare inputs for pixel multiplicity helpers
-        df = df.DefinePerSample(
-            "MuonNonTrigTrig_triggerCat",
-            "ROOT::VecOps::RVec<wrem::TriggerCat>{wrem::TriggerCat::nonTriggering, wrem::TriggerCat::triggering}",
-        )
-        df = df.Define(
-            "MuonNonTrigTrig_eta",
-            "ROOT::VecOps::RVec<float>{nonTrigMuons_eta0, trigMuons_eta0}",
-        )
-        df = df.Define(
-            "MuonNonTrigTrig_pt",
-            "ROOT::VecOps::RVec<float>{nonTrigMuons_pt0, trigMuons_pt0}",
-        )
-        df = df.Define(
-            "MuonNonTrigTrig_charge",
-            "ROOT::VecOps::RVec<int>{nonTrigMuons_charge0, trigMuons_charge0}",
-        )
-        df = df.Define(
-            f"MuonNonTrigTrig_{cvhName}NValidPixelHits",
-            f"ROOT::VecOps::RVec<int>{{nonTrigMuons_{cvhName}NValidPixelHits0, trigMuons_{cvhName}NValidPixelHits0}}",
-        )
+            if args.cvhBadModules == "sf":
+                # alternative to the geometric veto applied above: downweight MC
+                # in the affected (eta,phi') cells by the measured data/MC
+                # efficiency ratio. See muon_efficiencies_cvh.hpp; charge/pt undo
+                # the track bending.
+                df, _ = muon_efficiencies_cvh.define_cvh_weight(
+                    df,
+                    [
+                        (
+                            "trigMuons_eta0",
+                            "trigMuons_phi0",
+                            "trigMuons_charge0",
+                            "trigMuons_pt0",
+                        ),
+                        (
+                            "nonTrigMuons_eta0",
+                            "nonTrigMuons_phi0",
+                            "nonTrigMuons_charge0",
+                            "nonTrigMuons_pt0",
+                        ),
+                    ],
+                )
+                weight_expr += "*weight_cvhSF"
 
-        pixel_multiplicity_cols = [
-            "MuonNonTrigTrig_triggerCat",
-            "MuonNonTrigTrig_eta",
-            "MuonNonTrigTrig_pt",
-            "MuonNonTrigTrig_charge",
-            f"MuonNonTrigTrig_{cvhName}NValidPixelHits",
-        ]
+        # prepare inputs for pixel multiplicity helpers
+        df, pixel_multiplicity_cols = (
+            muon_calibration.define_pixel_multiplicity_cols_dimuon(df, cvhName)
+        )
 
         if args.reweightPixelMultiplicity:
             df = df.Define(
@@ -943,6 +1059,11 @@ def build_graph(df, dataset):
                 pixel_multiplicity_cols,
             )
             weight_expr += "*weight_pixel_multiplicity"
+
+        if dataset.group == "Top":
+            # NNLO QCD + NLO EW over POWHEG+Pythia8, applied to the ttbar samples
+            df = top_corrections.define_top_pt_weight(df, dataset.name)
+            weight_expr += "*topPtWeight"
 
         logger.debug(f"Experimental weight defined: {weight_expr}")
         df = df.Define("exp_weight", weight_expr)
@@ -976,8 +1097,24 @@ def build_graph(df, dataset):
         if args.jackknifeN > 1:
             axes = [*axes, axis_jackknife]
             cols = [*cols, "jackknife_sample"]
+        if args.mcStatFolds > 1:
+            # the nominal and all its variations booked from axes and cols below
+            df, axes, cols = mcstat_folds.add_mc_stat_fold_axis(
+                df, axes, cols, args.mcStatFolds, args.mcStatFoldSeed
+            )
 
         results.append(df.HistoBoost("nominal", axes, [*cols, "nominal_weight"]))
+
+        if dataset.group == "Top":
+            # the size of the top pt reweighting itself is taken as its uncertainty
+            df = df.Define("nominal_weight_noTopPt", "nominal_weight/topPtWeight")
+            systematics.add_syst_hist(
+                results,
+                df,
+                "nominal_topPtNNLO",
+                axes,
+                [*cols, "nominal_weight_noTopPt"],
+            )
 
         if isZ:
             # theory agnostic stuff
@@ -1005,6 +1142,9 @@ def build_graph(df, dataset):
                     tensor_axes=[axis_helicity],
                 )
             )
+
+    if recoilHelper is not None:
+        df = recoilHelper.recoil_Z_muons(df, results, dataset)
 
     # histograms for corrections/uncertainties for pixel hit multiplicity
 
@@ -1039,6 +1179,80 @@ def build_graph(df, dataset):
         ],
     )
     results.append(hNValidPixelHitsNonTrig)
+
+    if args.cvhEfficiencyHists:
+        # Single-muon CVH refit efficiency: kinematics vs refit pass/fail, for data
+        # and MC, to look for residual data/MC differences on top of the glued-module
+        # hotspot correction (see muon_efficiencies_cvh.hpp).
+        # Everything (selection and axes) uses the uncorrected muon kinematics, since
+        # the corrected ones are undefined when the refit failed; this is enforced by
+        # requiring '--muonCorr{Data,MC} none' above.
+        # Filled once per muon, i.e. both muons of the Z candidate enter.
+        cvhEffBranch = "cvh" if dataset.is_data else args.cvhEfficiencyBranchMC
+        logger.info(
+            f"CVH refit efficiency histograms using Muon_{cvhEffBranch}Pt > 0 as pass condition"
+        )
+
+        for mu in ["trigMuons", "nonTrigMuons"]:
+            df = df.Define(f"{mu}_uncorrPt0", f"Muon_pt[{mu}][0]")
+            df = df.Define(f"{mu}_uncorrEta0", f"Muon_eta[{mu}][0]")
+            # nanoAOD phi is in [-pi,pi], the tracker modules are naturally in [0,2pi)
+            df = df.Define(
+                f"{mu}_uncorrPhi0",
+                f"static_cast<float>(Muon_phi[{mu}][0] < 0.f ? Muon_phi[{mu}][0] + 2.f*M_PI : Muon_phi[{mu}][0])",
+            )
+            df = df.Define(f"{mu}_uncorrCharge0", f"Muon_charge[{mu}][0]")
+            df = df.Define(
+                f"{mu}_passCVH0", f"Muon_{cvhEffBranch}Pt[{mu}][0] > 0.f ? 1 : 0"
+            )
+
+        for v, t in (
+            ("uncorrPt0", "float"),
+            ("uncorrEta0", "float"),
+            ("uncorrPhi0", "float"),
+            ("uncorrCharge0", "int"),
+            ("passCVH0", "int"),
+        ):
+            df = df.Define(
+                f"cvhEffMuons_{v}",
+                f"ROOT::VecOps::RVec<{t}>{{trigMuons_{v}, nonTrigMuons_{v}}}",
+            )
+
+        if dataset.is_data or args.noScaleFactors or args.cvhBadModules != "sf":
+            df = df.Alias("cvhEff_weight", "nominal_weight")
+        else:
+            # undo the hotspot scale factor, this histogram is meant to measure it
+            df = df.Define("cvhEff_weight", "nominal_weight/weight_cvhSF")
+
+        results.append(
+            df.HistoBoost(
+                "cvhEfficiency",
+                [
+                    hist.axis.Regular(8, 25.0, 65.0, name="pt"),
+                    hist.axis.Regular(96, -2.4, 2.4, name="eta"),
+                    hist.axis.Regular(
+                        72,
+                        0.0,
+                        2.0 * math.pi,
+                        name="phi",
+                        underflow=False,
+                        overflow=False,
+                    ),
+                    axis_charge,
+                    hist.axis.Integer(
+                        0, 2, name="passCVH", underflow=False, overflow=False
+                    ),
+                ],
+                [
+                    "cvhEffMuons_uncorrPt0",
+                    "cvhEffMuons_uncorrEta0",
+                    "cvhEffMuons_uncorrPhi0",
+                    "cvhEffMuons_uncorrCharge0",
+                    "cvhEffMuons_passCVH0",
+                    "cvhEff_weight",
+                ],
+            )
+        )
 
     if args.unfolding and args.poiAsNoi and dataset.group == "Zmumu":
         unfolder_z.add_poi_as_noi_histograms(
@@ -1253,8 +1467,12 @@ def build_graph(df, dataset):
         )
         axis_res_parms = hist.axis.StrCategory(["a", "c", "b"], name="res_parms")
 
-        parmgrad_axes = [*axes[:-1], axis_corr_eta, axis_corr_phi]
-        parmgrad_cols = [*cols[:-1], "etav", "phiv", "parmgrads_k7"]
+        # without the MC-stat fold axis, which would otherwise be the one dropped
+        fold = common.mc_stat_fold_axis_name
+        axes_nofold = [a for a in axes if a.name != fold]
+        cols_nofold = [c for c in cols if c != fold]
+        parmgrad_axes = [*axes_nofold[:-1], axis_corr_eta, axis_corr_phi]
+        parmgrad_cols = [*cols_nofold[:-1], "etav", "phiv", "parmgrads_k7"]
 
         hparmgrads = df.HistoBoost(
             "hparmgrads", parmgrad_axes, parmgrad_cols, tensor_axes=[axis_corr_parms]
@@ -1262,7 +1480,7 @@ def build_graph(df, dataset):
         results.append(hparmgrads)
 
         parmgradres_axes = parmgrad_axes
-        parmgradres_cols = [*cols[:-1], "etav", "phiv", "parmgradsres_k3"]
+        parmgradres_cols = [*cols_nofold[:-1], "etav", "phiv", "parmgradsres_k3"]
 
         hparmgradsres = df.HistoBoost(
             "hparmgradsres",
@@ -1333,6 +1551,12 @@ def build_graph(df, dataset):
             ####################################################
             # nuisances from the muon momemtum scale calibration
             if args.muonCorrData in ["massfit", "lbl_massfit"]:
+                # The SplinesDifferentialWeightsHelper still takes the
+                # 6-column basic kinematics list (no φ / muon_source /
+                # response_weight). The J/psi-style helpers below pick
+                # up their own column lists via ``jpsi_style_cols`` based
+                # on whether they're the analytic Splines or ONNX-backed
+                # reweight variant.
                 input_kinematics = [
                     f"{reco_sel_GF}_recoPt",
                     f"{reco_sel_GF}_recoEta",
@@ -1341,19 +1565,25 @@ def build_graph(df, dataset):
                     f"{reco_sel_GF}_genEta",
                     f"{reco_sel_GF}_genCharge",
                 ]
+                response_weight_col = f"{reco_sel_GF}_response_weight"
                 if diff_weights_helper:
                     df = df.Define(
-                        f"{reco_sel_GF}_response_weight",
+                        response_weight_col,
                         diff_weights_helper,
                         [*input_kinematics],
                     )
-                    input_kinematics.append(f"{reco_sel_GF}_response_weight")
 
                 # muon scale variation from stats. uncertainty on the jpsi massfit
+                df, _scale_cols = muon_calibration.jpsi_style_cols(
+                    df,
+                    data_jpsi_crctn_unc_helper,
+                    reco_sel_GF,
+                    response_weight_col,
+                )
                 df = df.Define(
                     "nominal_muonScaleSyst_responseWeights_tensor",
                     data_jpsi_crctn_unc_helper,
-                    [*input_kinematics, "nominal_weight"],
+                    [*_scale_cols, "nominal_weight"],
                 )
                 muonScaleSyst_responseWeights = df.HistoBoost(
                     "nominal_muonScaleSyst_responseWeights",
@@ -1368,43 +1598,41 @@ def build_graph(df, dataset):
                     df, axes, results, cols, smearing_uncertainty_helper, reco_sel_GF
                 )
 
-                # add pixel multiplicity uncertainties
-                df = df.Define(
-                    "nominal_pixelMultiplicitySyst_tensor",
-                    pixel_multiplicity_uncertainty_helper,
-                    [*pixel_multiplicity_cols, "nominal_weight"],
-                )
-                hist_pixelMultiplicitySyst = df.HistoBoost(
-                    "nominal_pixelMultiplicitySyst",
-                    axes,
-                    [*cols, "nominal_pixelMultiplicitySyst_tensor"],
-                    tensor_axes=pixel_multiplicity_uncertainty_helper.tensor_axes,
-                    storage=hist.storage.Double(),
-                )
-                results.append(hist_pixelMultiplicitySyst)
-
-                if args.pixelMultiplicityStat:
-                    df = df.Define(
-                        "nominal_pixelMultiplicityStat_tensor",
-                        pixel_multiplicity_uncertainty_helper_stat,
-                        [*pixel_multiplicity_cols, "nominal_weight"],
-                    )
-                    hist_pixelMultiplicityStat = df.HistoBoost(
-                        "nominal_pixelMultiplicityStat",
+                # pixel multiplicity uncertainties, only for the v9 CVH refit: the v15
+                # track fit fixes the pixel hit multiplicity
+                if args.nanoVersion == "v9":
+                    df = muon_calibration.add_pixel_multiplicity_uncertainty(
+                        df,
                         axes,
-                        [*cols, "nominal_pixelMultiplicityStat_tensor"],
-                        tensor_axes=pixel_multiplicity_uncertainty_helper_stat.tensor_axes,
-                        storage=hist.storage.Double(),
+                        results,
+                        cols,
+                        pixel_multiplicity_cols,
+                        pixel_multiplicity_uncertainty_helper,
+                        (
+                            pixel_multiplicity_uncertainty_helper_stat
+                            if args.pixelMultiplicityStat
+                            else None
+                        ),
                     )
-                    results.append(hist_pixelMultiplicityStat)
 
+                # All J/psi-style scale-uncertainty Defines below pick up
+                # their per-helper column list via ``jpsi_style_cols`` --
+                # the ONNX-backed variants need φ + muon_source columns,
+                # the analytic Splines variants don't. The shared utility
+                # also creates the muon_source column on demand.
                 if args.nonClosureScheme in ["A-M-separated", "A-only"]:
                     # add the ad-hoc Z non-closure nuisances from the jpsi massfit to muon scale unc
                     df = df.DefinePerSample("AFlag", "0x01")
+                    df, _znc_cols = muon_calibration.jpsi_style_cols(
+                        df,
+                        z_non_closure_parametrized_helper,
+                        reco_sel_GF,
+                        response_weight_col,
+                    )
                     df = df.Define(
                         "Z_non_closure_parametrized_A",
                         z_non_closure_parametrized_helper,
-                        [*input_kinematics, "nominal_weight", "AFlag"],
+                        [*_znc_cols, "nominal_weight", "AFlag"],
                     )
                     hist_Z_non_closure_parametrized_A = df.HistoBoost(
                         "nominal_Z_non_closure_parametrized_A",
@@ -1421,10 +1649,16 @@ def build_graph(df, dataset):
                     "M-only",
                 ]:
                     df = df.DefinePerSample("MFlag", "0x04")
+                    df, _znc_cols = muon_calibration.jpsi_style_cols(
+                        df,
+                        z_non_closure_parametrized_helper,
+                        reco_sel_GF,
+                        response_weight_col,
+                    )
                     df = df.Define(
                         "Z_non_closure_parametrized_M",
                         z_non_closure_parametrized_helper,
-                        [*input_kinematics, "nominal_weight", "MFlag"],
+                        [*_znc_cols, "nominal_weight", "MFlag"],
                     )
                     hist_Z_non_closure_parametrized_M = df.HistoBoost(
                         "nominal_Z_non_closure_parametrized_M",
@@ -1437,10 +1671,16 @@ def build_graph(df, dataset):
 
                 if args.nonClosureScheme == "A-M-combined":
                     df = df.DefinePerSample("AMFlag", "0x01 | 0x04")
+                    df, _znc_cols = muon_calibration.jpsi_style_cols(
+                        df,
+                        z_non_closure_parametrized_helper,
+                        reco_sel_GF,
+                        response_weight_col,
+                    )
                     df = df.Define(
                         "Z_non_closure_parametrized",
                         z_non_closure_parametrized_helper,
-                        [*input_kinematics, "nominal_weight", "AMFlag"],
+                        [*_znc_cols, "nominal_weight", "AMFlag"],
                     )
                     hist_Z_non_closure_parametrized = df.HistoBoost(
                         (
@@ -1456,10 +1696,16 @@ def build_graph(df, dataset):
                     results.append(hist_Z_non_closure_parametrized)
 
                 # extra uncertainties from non-closure stats
+                df, _clos_cols = muon_calibration.jpsi_style_cols(
+                    df,
+                    closure_unc_helper,
+                    reco_sel_GF,
+                    response_weight_col,
+                )
                 df = df.Define(
                     "muonScaleClosSyst_responseWeights_tensor_splines",
                     closure_unc_helper,
-                    [*input_kinematics, "nominal_weight"],
+                    [*_clos_cols, "nominal_weight"],
                 )
                 nominal_muonScaleClosSyst_responseWeights = df.HistoBoost(
                     "nominal_muonScaleClosSyst_responseWeights",
@@ -1471,10 +1717,16 @@ def build_graph(df, dataset):
                 results.append(nominal_muonScaleClosSyst_responseWeights)
 
                 # extra uncertainties for A (fully correlated)
+                df, _closA_cols = muon_calibration.jpsi_style_cols(
+                    df,
+                    closure_unc_helper_A,
+                    reco_sel_GF,
+                    response_weight_col,
+                )
                 df = df.Define(
                     "muonScaleClosASyst_responseWeights_tensor_splines",
                     closure_unc_helper_A,
-                    [*input_kinematics, "nominal_weight"],
+                    [*_closA_cols, "nominal_weight"],
                 )
                 nominal_muonScaleClosASyst_responseWeights = df.HistoBoost(
                     "nominal_muonScaleClosASyst_responseWeights",
@@ -1486,10 +1738,16 @@ def build_graph(df, dataset):
                 results.append(nominal_muonScaleClosASyst_responseWeights)
 
                 # extra uncertainties for M (fully correlated)
+                df, _closM_cols = muon_calibration.jpsi_style_cols(
+                    df,
+                    closure_unc_helper_M,
+                    reco_sel_GF,
+                    response_weight_col,
+                )
                 df = df.Define(
                     "muonScaleClosMSyst_responseWeights_tensor_splines",
                     closure_unc_helper_M,
-                    [*input_kinematics, "nominal_weight"],
+                    [*_closM_cols, "nominal_weight"],
                 )
                 nominal_muonScaleClosMSyst_responseWeights = df.HistoBoost(
                     "nominal_muonScaleClosMSyst_responseWeights",

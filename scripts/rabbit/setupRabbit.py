@@ -8,7 +8,7 @@ import hist
 import numpy as np
 
 import rabbit.io_tools
-from rabbit import tensorwriter
+from rabbit import auxiliary, tensorwriter
 from wremnants.postprocessing import (
     rabbit_helpers,
     rabbit_theory_helper,
@@ -16,7 +16,12 @@ from wremnants.postprocessing import (
 )
 from wremnants.postprocessing.datagroups import datagroups
 from wremnants.postprocessing.datagroups.datagroups import Datagroups
-from wremnants.postprocessing.histselections import FakeSelectorSimpleABCD
+from wremnants.postprocessing.histselections import (
+    FakeSelectorSimpleABCD,
+    compute_extended_abcd_initial_params,
+    default_fake_estimation,
+    should_store_smoothing_params,
+)
 from wremnants.postprocessing.regression import Regressor
 from wremnants.postprocessing.syst_tools import (
     fake_nonclosure_byAxis,
@@ -28,6 +33,28 @@ from wremnants.production import helicity_utils
 from wremnants.utilities import binning, common, parsing, theory_utils
 from wums import boostHistHelpers as hh
 from wums import logging, output_tools
+
+
+def _parse_decorr_rebin(value):
+    """Parse one --decorrRebin token.
+
+    A bare integer merges that many bins (the historical behaviour). A
+    comma-separated list is taken as explicit bin edges in axis units, e.g.
+    ``0,10,44`` puts the decorrelated parameters in ptll [0,10) and [10,44).
+    Both forms are consumed by hh.rebinHistMultiAx, which switches on the type.
+    """
+    if "," in value:
+        edges = [float(v) for v in value.split(",")]
+        if len(edges) < 2:
+            raise argparse.ArgumentTypeError(
+                f"--decorrRebin edge list '{value}' needs at least two edges"
+            )
+        if any(b <= a for a, b in zip(edges[:-1], edges[1:])):
+            raise argparse.ArgumentTypeError(
+                f"--decorrRebin edge list '{value}' must be strictly increasing"
+            )
+        return edges
+    return int(value)
 
 
 def _parse_axis_range_specs(specs):
@@ -84,6 +111,9 @@ def _build_preselection_specs(selection_specs, fitvar):
     return parsed_specs
 
 
+_NEG_EDGE_LIST = re.compile(r"^-[0-9.]+(,-?[0-9.]+)+$")
+
+
 def _normalize_negative_imaginary_bounds(argv):
     normalized_argv = []
     i = 0
@@ -99,6 +129,16 @@ def _normalize_negative_imaginary_bounds(argv):
                 else:
                     normalized_argv.append(value)
             i += 4
+        elif token == "--decorrRebin":
+            # an edge list starting with a negative edge ("-2,0,2") would otherwise
+            # be taken for an option; a leading space keeps it a value
+            i += 1
+            while i < len(argv) and (
+                not argv[i].startswith("-") or _NEG_EDGE_LIST.match(argv[i])
+            ):
+                neg = _NEG_EDGE_LIST.match(argv[i])
+                normalized_argv.append(f" {argv[i]}" if neg else argv[i])
+                i += 1
         else:
             i += 1
 
@@ -112,7 +152,15 @@ def apply_preselection(h, specs: tuple = ()):
             raise ValueError(
                 f"--presel requested axis '{axis_name}', but histogram axes are {h.axes.name}"
             )
-        h = h[{axis_name: slice(low, hh.get_hist_slice_upper(h, axis_name, high))}]
+        upper = hh.get_hist_slice_upper(h, axis_name, high)
+        # A bare slice moves the out-of-range content into the axis' flow bins,
+        # where a later sum over the axis re-adds it and undoes the cut. Drop the
+        # flow bins, except the overflow when `high` is the last edge (inclusive
+        # upper bound, see get_hist_slice_upper).
+        h = h[{axis_name: slice(low, upper)}]
+        h = hh.setFlow(
+            h, axis_name, under=False, over=None if upper is hist.overflow else False
+        )
         if ":sum" in axis:
             h = h[{axis_name: hist.sum}]
     return h
@@ -129,6 +177,9 @@ def make_subparsers(parser, argv=None):
     )
 
     tmpKnownArgs, _ = parser.parse_known_args(argv)
+    if "wwidth" in tmpKnownArgs.noi:
+        parser.set_defaults(widthVariationW=["48", "36"])
+
     subparserName = tmpKnownArgs.analysisMode
     if subparserName is None:
         return parser
@@ -210,14 +261,21 @@ def make_subparsers(parser, argv=None):
             help="Include underflow/overflow in masked channels (for iterative unfolding)",
         )
         parser.add_argument(
+            "--unfoldingFullPhaseSpace",
+            action="store_true",
+            help="Include masked channel with extrapolation to the full phase space",
+        )
+        parser.add_argument(
             "--unfoldSimultaneousWandZ",
             action="store_true",
             help="Simultaneously unfold W and Z and correlate Z background in W channel",
         )
         parser.add_argument(
             "--constrainNOIs",
-            action="store_true",
-            help="Constrain NOI variation",
+            type=str,
+            default=[],
+            nargs="+",
+            help="Constrain NOI variation for given groups",
         )
 
         parser = parsing.set_parser_default(parser, "massVariation", 10)
@@ -490,10 +548,12 @@ def make_parser(parser=None, argv=None):
     )
     parser.add_argument(
         "--decorrRebin",
-        type=int,
+        type=_parse_decorr_rebin,
         nargs="*",
         default=[],
-        help="Rebin axis by this value (default, 1, does nothing)",
+        help="Binning of the decorrelated parameters, one entry per decorrelated axis. "
+        "An integer merges that many bins (default, 1, does nothing); a comma-separated "
+        "list gives explicit bin edges in axis units, e.g. '0,10,44'.",
     )
     parser.add_argument(
         "--decorrAbsval",
@@ -552,8 +612,8 @@ def make_parser(parser=None, argv=None):
     parser.add_argument(
         "--fitresultResult",
         type=str,
-        default="asimov",
-        help="Use fit result from this file (e.g. for making a theory fit).",
+        default=None,
+        help="Select a named result in --fitresult. Defaults to the data result with --realData and the Asimov result otherwise.",
     )
     parser.add_argument(
         "--fakerateAxes",
@@ -582,8 +642,13 @@ def make_parser(parser=None, argv=None):
     parser.add_argument(
         "--fakeEstimation",
         type=str,
-        help="Set the mode for the fake estimation",
-        default="extended1D",
+        help="""
+        Set the mode for the fake estimation. Defaults to 'none' when mt and relIso are
+        fit axes, i.e. for the simultaneous extended ABCD fit, where the ABCD relation
+        is solved by rabbit's param model and the fakes have to be a flat template
+        here; 'extended1D' otherwise.
+        """,
+        default=None,
         choices=[
             "none",
             "mc",
@@ -633,6 +698,23 @@ def make_parser(parser=None, argv=None):
         action="store_true",
         help="Add custom recoil systematic uncertainties from smearing met pt/phi and scaling met pt",
     )
+    parser.add_argument(
+        "--storeResponseMatrix",
+        action="store_true",
+        help="Store the response matrix (and its gen total) in the datacard, for a "
+        "parameter model that folds a gen-level prediction",
+    )
+    parser.add_argument(
+        "--responseMatrixGenBinning",
+        type=str,
+        default="unfolding",
+        choices=["unfolding", "response"],
+        help="Which gen binning to take the stored response matrix from: "
+        "'unfolding' (default) is 'nominal_prefsr_yieldsUnfolding', the gen "
+        "binning derived from the reco binning; 'response' is the parallel, "
+        "finer 'nominal_prefsr_yieldsResponse' written by mz_dilepton "
+        "--responseGenBinning, on the theory correction's own grid.",
+    )
 
     parser.add_argument(
         "--ABCDedgesByAxis",
@@ -643,6 +725,31 @@ def make_parser(parser=None, argv=None):
         Edges for ABCD method given an axis. Syntax is --ABCDedgesByAxis 'nameX=x1,x2,x3' 'nameY=y1,y2,y3'
         Values after = are converted into float internally.
         Can specify only one axis or two (potentially more).
+        """,
+    )
+    parser.add_argument(
+        "--noSmoothingParams",
+        action="store_true",
+        help="""
+        Don't store the initial parameters for the SmoothExtendedABCDIsoMT param model of rabbit.
+        By default they are computed and stored as auxiliary data in the output file whenever the
+        fit needs them, i.e. whenever the ABCD relation is solved in the fit itself (mt and relIso
+        fit axes with the 'none' fake estimation, which is the default in that case), so that the
+        fit can start from them without running regen_smoothing_params.py separately.
+        Specific to the 1D extended ABCD nonprompt estimate of the W mass analysis, see
+        histselections.compute_extended_abcd_initial_params.
+        """,
+    )
+    parser.add_argument(
+        "--flowToExplicitBins",
+        type=str,
+        nargs="*",
+        default=["mt", "relIso", "iso"],
+        help="""
+        Fit axes for which under-/overflow bins are converted into explicit bins with an infinite outer edge.
+        Needed for histograms from older histmakers, where the open ended ABCD regions were stored in the overflow bin,
+        instead of an explicit last bin. Flow bins can not be used in the fit, so without this the content would be lost.
+        Axes that are not fit axes, or that have no flow bins, are ignored. Pass no argument to disable.
         """,
     )
     parser.add_argument(
@@ -725,15 +832,29 @@ def make_parser(parser=None, argv=None):
         help="Scale the PDF hessian uncertainties by this factor (by default take the value in the pdfInfo map)",
     )
     parser.add_argument(
-        "--pdfUncFromCorr",
+        "--pdfUncFromWeights",
         action="store_true",
-        help="Take PDF uncertainty from correction hist (requires having run that correction)",
+        help="Take PDF uncertainty from the MiNNLO event weights (by default it reads it from the theory-correction/helicity-smoothed hist, but requires having run that correction)",
     )
     parser.add_argument(
-        "--asUncFromUncorr",
+        "--asUncFromWeights",
         action="store_true",
-        help="Take alpha_S uncertainty from uncorrected hist (by default it reads it from the correction hist, but requires having run that correction)",
+        help="Take alpha_S uncertainty from the MiNNLO event weights (by default it reads it from the theory-correction/helicity-smoothed hist, but requires having run that correction)",
     )
+    for flag, what in [
+        ("mbCorr", "mb variation (replaces the hard-coded MSHT20mbrange correction)"),
+        ("mcCorr", "mc variation (replaces the hard-coded MSHT20mcrange correction)"),
+    ]:
+        parser.add_argument(
+            f"--{flag}",
+            type=str,
+            default=None,
+            help=f"Theory correction (--theoryCorr entry, without '_Corr') for the {what}. "
+            "Must be in the histmaker's --theoryCorr list (a --quarkMassCorr entry cannot be selected). "
+            "It should be renormalised to its own member 0 (renorm=True in theory_corr_weight_map); "
+            "otherwise its member 0 differs from the nominal and the variation carries that difference. "
+            "Only helicity-smoothed corrections (a stored <name>_CorrByHelicity) can be selected.",
+        )
     parser.add_argument(
         "--scaleMinnloScale",
         default=1.0,
@@ -957,6 +1078,23 @@ def make_parser(parser=None, argv=None):
         type=float,
         help="Specify normalization uncertainty for Fake background (for W analysis). If negative, treat as free floating, if 0 nothing is added",
     )
+    parser.add_argument(
+        "--logNormalPhotonInducedQG",
+        default=1.25,
+        type=float,
+        help="Normalization uncertainty of the photon-induced gamma q -> V q' processes, "
+        "one nuisance for W and Z (same photon PDF, leading-order generator and "
+        "phase-space cuts): the photon PDF (LUXqed type) is known to a few percent, "
+        "the uncertainty is that of a leading-order prediction. If 0 nothing is added",
+    )
+    parser.add_argument(
+        "--logNormalPhotonInducedGG",
+        default=1.1,
+        type=float,
+        help="Normalization uncertainty of the photon-induced gamma gamma -> l l "
+        "processes, uncorrelated with the gamma q ones (no QCD at leading order, "
+        "photon-photon luminosity known to a few percent). If 0 nothing is added",
+    )
     # pseudodata
     parser.add_argument(
         "--pseudoData", type=str, nargs="+", help="Histograms to use as pseudodata"
@@ -1078,6 +1216,26 @@ def make_parser(parser=None, argv=None):
         help="scaling of bin by bin statistical uncertainty for Z-dilepton analysis",
     )
     parser.add_argument(
+        "--mcStatFolds",
+        type=int,
+        nargs="?",
+        const=-1,
+        default=0,
+        help="Write the MC-stat fold templates of the simulated processes, from the "
+        "histograms with a fold axis (histmaker --mcStatFolds k), for the "
+        "two-half / k-fold MC-stat de-biasing in rabbit (--mcStatDebias kfold). "
+        "Without a value all k folds are written. With a value m (a divisor of k) "
+        "the folds are merged into m folds of k/m consecutive folds each, so fits "
+        "with fewer folds can be made from the same histograms; for even m the "
+        "halves of the de-biased objective stay those of the k folds. The "
+        "systematic variations are written per fold too (split logk), so that "
+        "their template noise is de-biased as well. A variation is shared across "
+        "the folds if its histograms have no folds, if its folds do not sum to "
+        "the variation (a non-linear operation on the way), or if rabbit does not "
+        "support its symmetrization with folds. Data-driven processes (fakes) are "
+        "written without folds.",
+    )
+    parser.add_argument(
         "--angularCoeffs",
         action="store_true",
         help="convert helicity cross sections to angular coefficients",
@@ -1087,6 +1245,38 @@ def make_parser(parser=None, argv=None):
         choices=["log_normal", "normal"],
         default="log_normal",
         help="probability density for systematic variations",
+    )
+    parser.add_argument(
+        "--clipSystVariations",
+        type=float,
+        default=0.0,
+        help="If >0, clip log_normal systematic variations so each bin's up/down "
+        "factor stays within [1/x, x] (e.g. 10 => [0.1x, 10x]). Tames spurious "
+        "huge variations in statistically-empty bins (e.g. Ztautau cancellation "
+        "residuals). 0 disables (default). Keep looser than any genuine lnN "
+        "(e.g. the 2x photon-induced norm) so real uncertainties are untouched.",
+    )
+    parser.add_argument(
+        "--zeroSystLowNeff",
+        type=float,
+        default=0.0,
+        help="If >0, zero every systematic's logk in any (bin, process) whose "
+        "effective sample size n_eff = sumw^2/sumw2 is below this threshold "
+        "(units of effective events; n_eff is scale-invariant). Such bins are "
+        "mixed-sign NLO-weight cancellation residuals where logk is noise and "
+        "nom*exp(logk) blows up. Keeps the nominal, removes only the meaningless "
+        "systematic lever. 1.0 ('fewer than one effective event') is the "
+        "recommended value. 0 disables (default). Cleaner than --clipSystVariations "
+        "(the card itself comes out clean for debug/plot tools).",
+    )
+    parser.add_argument(
+        "--zeroSystLowNeffProcs",
+        nargs="+",
+        default=None,
+        metavar="PROCESS",
+        help="Restrict --zeroSystLowNeff to these process names. Default: all "
+        "processes (safe: only statistically-empty bins are touched, and "
+        "signal/Zmumu have none).",
     )
     parser.add_argument(
         "--presel",
@@ -1103,7 +1293,21 @@ def make_parser(parser=None, argv=None):
     parser.add_argument(
         "--noTheoryCorrsViaHelicities",
         action="store_true",
-        help="Don't use theory correction histograms produced via smoothing through helicites.",
+        help="Don't use theory correction histograms produced via smoothing through helicities. "
+        "Affects the PDF, alpha_S, quark-mass and MiNNLO muR/muF uncertainties: with this flag they "
+        "are taken from the raw MiNNLO event weights instead of the helicity-decomposed (ByHelicity) hists. "
+        "Shorthand for '--theoryCorrsViaHelicities' with no argument.",
+    )
+    parser.add_argument(
+        "--theoryCorrsViaHelicities",
+        type=str,
+        nargs="*",
+        choices=rabbit_theory_helper.TheoryHelper.from_hels_sources,
+        default=rabbit_theory_helper.TheoryHelper.from_hels_sources,
+        help="Uncertainties to take from the theory correction histograms produced via smoothing "
+        "through helicities (ByHelicity hists), the others are taken from the raw MiNNLO event weights. "
+        "By default all of them are, but older histmaker outputs only have some of the ByHelicity hists, "
+        "e.g. only qcdScaleByHelicity, in which case use '--theoryCorrsViaHelicities QCDscale'.",
     )
     parser.add_argument(
         "--breitwignerWMassWeights",
@@ -1128,6 +1332,7 @@ def setup(
     fitresult_data=None,
     unfolding_scalemap=None,
     base_group=None,
+    unfolding_with_flow=False,
 ):
     isUnfolding = args.analysisMode == "unfolding"
     isTheoryAgnostic = args.analysisMode in [
@@ -1165,13 +1370,27 @@ def setup(
     logger.debug(f"Filtering these groups of processes: {args.filterProcGroups}")
     logger.debug(f"Excluding these groups of processes: {args.excludeProcGroups}")
 
+    xnorm = any(
+        inputBaseName.startswith(x) for x in ["gen", "xnorm", "prefsr", "postfsr"]
+    )
+    # the fits where the muon component of W (Z) is the signal and the tau one a
+    # background keep them as separate groups instead of the merged W (Z)
+    splitSignalGroups = bool(
+        xnorm
+        or isUnfolding
+        or isTheoryAgnostic
+        or "xsec" in args.noi
+        or args.helicityFitTheoryUnc
+        or args.addTauToSignal
+        or args.addBSMProcess
+        or args.addBSMMixing is not None
+    )
     datagroups = Datagroups(
         inputFile,
         excludeGroups=excludeGroup,
         filterGroups=filterGroup,
-        xnorm=any(
-            inputBaseName.startswith(x) for x in ["gen", "xnorm", "prefsr", "postfsr"]
-        ),
+        xnorm=xnorm,
+        splitGroups=["W", "Z"] if splitSignalGroups else False,
     )
 
     bsm_signals = []
@@ -1181,6 +1400,20 @@ def setup(
 
     datagroups.fit_axes = fitvar
     datagroups.channel = channel
+    # MC-stat fold templates (two-half / k-fold de-biasing in rabbit), not for the
+    # masked gen-level channels
+    datagroups.mcStatFolds = 0 if datagroups.xnorm else args.mcStatFolds
+
+    # older histmakers stored the open ended ABCD regions in the overflow bins, which
+    # can not be used in the fit, turn them into explicit bins with an infinite outer edge
+    flow_to_explicit_bins_axes = [
+        x for x in (args.flowToExplicitBins or []) if x in fitvar
+    ]
+    if flow_to_explicit_bins_axes:
+        logger.debug(
+            f"Flow bins of fit axes {flow_to_explicit_bins_axes} will be turned into explicit bins (if there are any)"
+        )
+    datagroups.flowToExplicitBinsAxes = flow_to_explicit_bins_axes
     if args.noSymmetrize is None:
         datagroups.force_asymmetric = False
         datagroups.force_asymmetric_patterns = None
@@ -1406,7 +1639,7 @@ def setup(
             member_filter=lambda x: not x.name.endswith("OOA"),
             fitvar=fitvar,
             histToReadAxes=args.unfoldingLevel,
-            disable_flow_fit_axes=not (datagroups.xnorm and args.unfoldingWithFlow),
+            disable_flow_fit_axes=not (datagroups.xnorm and unfolding_with_flow),
         )
 
         # out of acceptance contribution
@@ -1452,6 +1685,40 @@ def setup(
                 [str(x[0].split(":")[0]) for x in args.presel] if args.presel else []
             ),
         )
+        if should_store_smoothing_params(args, fitvar):
+            # The fakes are filled with a flat template ('none' histselector) and the
+            # ABCD relation is solved in the fit itself. Derive the polynomial
+            # coefficients of the extended ABCD regions here and ship them along with
+            # the templates, so the rabbit param model can start the fit from them.
+            # This needs the corresponding fake selector, the one for the fit is set
+            # again right after. Only for the fake group, the other groups must keep
+            # their full ABCD axes (the 'none' mode doesn't set any selector for them).
+            datagroups.set_histselectors(
+                [datagroups.fakeName],
+                inputBaseName,
+                mode="extended1D",
+                smoothing_mode="full",
+                smoothingOrderSpectrum=args.fakeSmoothingOrder,
+                smoothingPolynomialSpectrum=args.fakeSmoothingPolynomial,
+                mcCorr=None,
+                integrate_x=True,
+                forceGlobalScaleFakes=False,
+                abcdExplicitAxisEdges=abcdExplicitAxisEdges,
+                fakeTransferAxis="",
+                fakeTransferCorrFileName=None,
+                histAxesRemovedBeforeFakes=[],
+            )
+            smoothing_params = compute_extended_abcd_initial_params(
+                datagroups.groups[datagroups.fakeName].histselector,
+                datagroups,
+                inputBaseName,
+            )
+            aux_name = auxiliary.initial_params_name(
+                "SmoothExtendedABCDIsoMT", datagroups.fakeName, channel
+            )
+            logger.info(f"Store initial parameters as auxiliary data '{aux_name}'")
+            writer.add_auxiliary(aux_name, smoothing_params)
+
         datagroups.set_histselectors(
             datagroups.getNames(), inputBaseName, **histselector_kwargs
         )
@@ -1523,6 +1790,7 @@ def setup(
                 startsWith=ZMatch,
                 excludeMatch=dibosonMatch,
             )
+
     datagroups.addProcessGroup(
         "single_vmu_samples",
         startsWith=[*WMatch, *ZMatch],
@@ -1583,6 +1851,23 @@ def setup(
 
     signal_samples_forMass = ["signal_samples_inctau"]
 
+    def groupsWithHist(histname, anyMember=False):
+        # groups for which every member has the histogram, so that histmaker outputs
+        # produced before a process (or an option) was added keep working.
+        # With anyMember, groups for which at least one member has it, e.g. the W-like
+        # Zmumu group where only Zmumu and not Zmumu10to50 is calibrated; the other
+        # members fall back to the nominal histogram, i.e. no variation
+        check = any if anyMember else all
+        return [
+            g
+            for g in datagroups.procGroups["MCnoQCD"]
+            if len(datagroups.processMembers(g))
+            and check(
+                histname in datagroups.results.get(m.name, {}).get("output", {})
+                for m in datagroups.processMembers(g)
+            )
+        ]
+
     datagroups.writer = writer
 
     for pseudodata in args.pseudoDataFakes:
@@ -1592,6 +1877,7 @@ def setup(
                 filterGroups=["QCD"],
             )
             pseudodataGroups.fakerate_axes = args.fakerateAxes
+            pseudodataGroups.flowToExplicitBinsAxes = flow_to_explicit_bins_axes
             pseudodataGroups.copyGroup("QCD", "QCDTruth")
             if pseudodata == "truthMC":
                 pseudodataGroups.deleteGroup("QCD")
@@ -1610,6 +1896,7 @@ def setup(
                 filterGroups=filterGroup,
             )
             pseudodataGroups.fakerate_axes = args.fakerateAxes
+            pseudodataGroups.flowToExplicitBinsAxes = flow_to_explicit_bins_axes
 
         datagroups.addPseudodataHistogramFakes(pseudodata, pseudodataGroups)
 
@@ -1633,6 +1920,7 @@ def setup(
                     excludeGroups=excludeGroup,
                     filterGroups=filterGroup,
                 )
+                pseudodataGroups.flowToExplicitBinsAxes = flow_to_explicit_bins_axes
 
                 if wmass and not datagroups.xnorm:
                     pseudodataGroups.fakerate_axes = args.fakerateAxes
@@ -1652,12 +1940,18 @@ def setup(
                 args.pseudoDataProcsRegexp,
             )
 
+    if datagroups.xnorm and isUnfolding and unfolding_with_flow:
+        masked_flow_axes = ["ptGen", "ptVGen"]
+        if "_full" in datagroups.channel:
+            masked_flow_axes.extend(["absEtaGen", "absYVGen"])
+    else:
+        masked_flow_axes = []
+
     if args.correlateSignalMCstat and datagroups.xnorm:
-        masked_flow_axes = (
-            ["ptGen", "ptVGen"]
-            if (datagroups.xnorm and isUnfolding and args.unfoldingWithFlow)
-            else []
-        )
+        if args.mcStatFolds:
+            raise NotImplementedError(
+                "--mcStatFolds is not supported with --correlateSignalMCstat"
+            )
         rabbit_helpers.add_nominal_with_correlated_BinByBinStat(
             datagroups,
             wmass,
@@ -1666,20 +1960,21 @@ def setup(
             masked_flow_axes=masked_flow_axes,
         )
     else:
+        if isUnfolding:
+            bin_by_bin_stat_scale = 1.0
+        elif wmass:
+            bin_by_bin_stat_scale = args.binByBinStatScaleForMW
+        elif dilepton:
+            bin_by_bin_stat_scale = args.binByBinStatScaleForDilepton
+        else:
+            bin_by_bin_stat_scale = 1.0
+
         datagroups.addNominalHistograms(
             real_data=args.realData,
-            bin_by_bin_stat_scale=(
-                args.binByBinStatScaleForMW
-                if wmass
-                else args.binByBinStatScaleForDilepton if dilepton else 1.0
-            ),
+            bin_by_bin_stat_scale=bin_by_bin_stat_scale,
             fitresult_data=fitresult_data,
             masked=datagroups.xnorm and fitresult_data is None,
-            masked_flow_axes=(
-                ["ptGen", "ptVGen"]
-                if (datagroups.xnorm and isUnfolding and args.unfoldingWithFlow)
-                else []
-            ),
+            masked_flow_axes=masked_flow_axes,
         )
 
     if stat_only and isUnfolding and not isPoiAsNoi:
@@ -1718,6 +2013,8 @@ def setup(
             decorwidth=decorwidth,
         )
 
+    add_theory_uncertainties = not stat_only and not args.noTheoryUnc
+
     # this appears within doStatOnly because technically these nuisances should be part of it
     if isPoiAsNoi:
         if isTheoryAgnostic:
@@ -1739,6 +2036,11 @@ def setup(
             theoryAgnostic_helper.add_theoryAgnostic_uncertainty()
 
         elif isUnfolding:
+            signal_groups = datagroups.expandProcesses("signal_samples")
+            if len(signal_groups) != 1:
+                raise NotImplementedError(
+                    f"noi variations currently only works for 1 signal group but got {len(signal_groups)}"
+                )
             rabbit_helpers.add_noi_unfolding_variations(
                 datagroups,
                 label,
@@ -1748,7 +2050,7 @@ def setup(
                 scale_norm=args.scaleNormXsecHistYields,
                 gen_level=args.unfoldingLevel,
                 fitresult=unfolding_scalemap,
-                constrained=args.constrainNOIs,
+                constrained=signal_groups[0] in args.constrainNOIs,
             )
 
     if args.muRmuFPolVar and not isTheoryAgnosticPolVar:
@@ -1764,7 +2066,10 @@ def setup(
 
     if args.correlateSignalMCstat and datagroups.xnorm and args.fitresult is None:
         # use variations from reco histogram and apply them to xnorm
-        source = ("nominal", f"{inputBaseName}_yieldsUnfolding_theory_weight")
+        source = (
+            "nominal",
+            f"{inputBaseName.replace('_full','')}_yieldsUnfolding_theory_weight",
+        )
         # need to find the reco variables that correspond to the reco fit, reco fit must be done with variables in same order as gen bins
         gen2reco = {
             "qGen": "charge",
@@ -1796,7 +2101,7 @@ def setup(
         )
 
     if ("zwidth" in args.noi and not wmass) or (
-        not datagroups.xnorm and not stat_only and not args.noTheoryUnc
+        not datagroups.xnorm and add_theory_uncertainties
     ):
         # Variation from EW fit (mostly driven by alphas unc.)
         datagroups.addSystematic(
@@ -1816,7 +2121,7 @@ def setup(
         )
 
     # TODO: move closer to W mass uncertainty?
-    if wmass and ("wwidth" in args.noi or (not stat_only and not args.noTheoryUnc)):
+    if wmass and ("wwidth" in args.noi or add_theory_uncertainties):
         rabbit_helpers.add_W_width_uncertainty(
             datagroups,
             signal_samples_forMass,
@@ -1825,7 +2130,7 @@ def setup(
             label=label,
         )
 
-    if "sin2thetaW" in args.noi or (not stat_only and not args.noTheoryUnc):
+    if "sin2thetaW" in args.noi or add_theory_uncertainties:
         datagroups.addSystematic(
             "sin2thetaWeightZ",
             name=f"Sin2thetaZ0p00003",
@@ -1842,7 +2147,7 @@ def setup(
             passToFakes=passSystToFakes,
         )
 
-    if "alphaS" in args.noi or (not stat_only and not args.noTheoryUnc):
+    if "alphaS" in args.noi or add_theory_uncertainties:
         theorySystSamples = ["signal_samples_inctau"]
         if wmass:
             if args.helicityFitTheoryUnc:
@@ -1866,16 +2171,19 @@ def setup(
             np_model=args.npUnc,
             tnp_scale=args.scaleTNP,
             mirror_tnp=False,
-            pdf_from_corr=args.pdfUncFromCorr,
-            as_from_corr=not args.asUncFromUncorr,
+            pdf_from_corr=not args.pdfUncFromWeights,
+            as_from_corr=not args.asUncFromWeights,
             scale_pdf_unc=args.scalePdf,
             scale_np_lambda4=args.scaleNPLambda4,
             samples=theorySystSamples,
             minnlo_unc=args.minnloScaleUnc,
             minnlo_scale=args.scaleMinnloScale,
-            from_hels=not args.noTheoryCorrsViaHelicities,
+            from_hels=(
+                [] if args.noTheoryCorrsViaHelicities else args.theoryCorrsViaHelicities
+            ),
             theory_symmetrize=args.symmetrizeTheoryUnc,
             pdf_symmetrize=args.symmetrizePdfUnc,
+            helicity_fit_unc=args.helicityFitTheoryUnc,
         )
 
         theory_helper.add_pdf_alphas_variation(
@@ -1885,11 +2193,8 @@ def setup(
             decorr_rebin=args.decorrRebin,
             decorr_absval=args.decorrAbsval,
         )
-
-        if not stat_only and not args.noTheoryUnc:
-            theory_helper.add_all_theory_unc(
-                helicity_fit_unc=args.helicityFitTheoryUnc,
-            )
+        if add_theory_uncertainties:
+            theory_helper.add_all_theory_unc()
 
     if stat_only:
         # print a card with only mass weights
@@ -1898,7 +2203,7 @@ def setup(
         )
         return datagroups
 
-    if not args.noTheoryUnc:
+    if add_theory_uncertainties:
         if wmass and not datagroups.xnorm:
             if args.massConstraintModeZ == "automatic":
                 constrainMassZ = True
@@ -2033,14 +2338,18 @@ def setup(
         )
 
     # lowPU does not include PhotonInduced as a process. skip it:
-    if not lowPU and "PhotonInduced" in datagroups.groups:
-        datagroups.addNormSystematic(
-            name="CMS_PhotonInduced",
-            processes=["PhotonInduced"],
-            groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
-            passToFakes=passSystToFakes,
-            norm=2.0,
-        )
+    for proc, norm in (
+        ("PhotonInducedQG", args.logNormalPhotonInducedQG),
+        ("PhotonInducedGG", args.logNormalPhotonInducedGG),
+    ):
+        if not lowPU and norm != 0 and datagroups.hasProcess(proc):
+            datagroups.addNormSystematic(
+                name=f"CMS_{proc}",
+                processes=[proc],
+                groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
+                passToFakes=passSystToFakes,
+                norm=norm,
+            )
     if wmass:
         if args.logNormalWmunu != 0:
             datagroups.addNormSystematic(
@@ -2125,7 +2434,7 @@ def setup(
                     norm=args.logNormalFake,
                 )
 
-        if "Top" in datagroups.groups:
+        if datagroups.hasProcess("Top"):
             datagroups.addNormSystematic(
                 name="CMS_Top",
                 processes=["Top"],
@@ -2133,7 +2442,23 @@ def setup(
                 passToFakes=passSystToFakes,
                 norm=1.06,
             )
-        if "Diboson" in datagroups.groups:
+        if "Top" in groupsWithHist("nominal_topPtNNLO"):
+            # the top pt reweighting is applied in the histmaker, its size is taken as
+            # the uncertainty (mirrored), as recommended by the TOP PAG
+            datagroups.addSystematic(
+                "topPtNNLO",
+                processes=["Top"],
+                mirror=True,
+                groups=[
+                    "CMS_background",
+                    "experiment",
+                    "expNoLumi",
+                    "expNoCalib",
+                ],
+                systAxes=[],
+                passToFakes=passSystToFakes,
+            )
+        if datagroups.hasProcess("Diboson"):
             datagroups.addNormSystematic(
                 name="CMS_VV",
                 processes=["Diboson"],
@@ -2829,12 +3154,38 @@ def setup(
                 )
 
     if (wmass or wlike) and datagroups.args_from_metadata("recoilUnc"):
+        # apply the uncertainty to every process the recoil calibration was applied to
+        # (samples.wprocs_recoil / zprocs_recoil), i.e. those with the variations stored
+        recoilSamples = groupsWithHist("nominal_recoil_stat", anyMember=True)
+        logger.info(f"Apply the recoil uncertainty to {recoilSamples}")
         rabbit_helpers.add_recoil_uncertainty(
             datagroups,
-            ["signal_samples"],
+            recoilSamples,
             passSystToFakes=passSystToFakes,
             flavor=datagroups.flavor if datagroups.flavor else "mu",
             pu_type="lowPU" if lowPU else "highPU",
+        )
+
+    # calibration evaluated without the cap on the boson pt (histmaker --recoilQtMax),
+    # covering the extrapolation of the calibration beyond the range it was derived in
+    recoilQtExtrapSamples = groupsWithHist("nominal_recoilQtExtrap", anyMember=True)
+    if len(recoilQtExtrapSamples):
+        logger.info(
+            f"Apply the recoil qt extrapolation uncertainty to {recoilQtExtrapSamples}"
+        )
+        datagroups.addSystematic(
+            "recoilQtExtrap",
+            mirror=True,
+            processes=recoilQtExtrapSamples,
+            groups=[
+                "recoil_qtExtrap",
+                "recoil",
+                "experiment",
+                "expNoLumi",
+                "expNoCalib",
+            ],
+            systAxes=[],
+            passToFakes=passSystToFakes,
         )
 
     if lowPU:
@@ -3174,31 +3525,39 @@ def setup(
                 scale=args.resolutionStatScaling,
             )
 
-    datagroups.addSystematic(
-        "pixelMultiplicitySyst",
-        mirror=True,
-        processes=["single_v_samples"],
-        groups=["pixelMultiplicitySyst", "muonCalibration", "experiment", "expNoLumi"],
-        baseName="pixel_multiplicity_syst_",
-        systAxes=["var"],
-        passToFakes=passSystToFakes,
-    )
-
-    if datagroups.args_from_metadata("pixelMultiplicityStat"):
+    # the pixel multiplicity uncertainties are only booked for the v9 CVH refit, the v15
+    # track fit fixes the pixel hit multiplicity (outputs without nanoVersion are v9)
+    if datagroups.getMetaInfo()["args"].get("nanoVersion", "v9") == "v9":
         datagroups.addSystematic(
-            "pixelMultiplicityStat",
+            "pixelMultiplicitySyst",
             mirror=True,
             processes=["single_v_samples"],
             groups=[
-                "pixelMultiplicityStat",
+                "pixelMultiplicitySyst",
                 "muonCalibration",
                 "experiment",
                 "expNoLumi",
             ],
-            baseName="pixel_multiplicity_stat_",
+            baseName="pixel_multiplicity_syst_",
             systAxes=["var"],
             passToFakes=passSystToFakes,
         )
+
+        if datagroups.args_from_metadata("pixelMultiplicityStat"):
+            datagroups.addSystematic(
+                "pixelMultiplicityStat",
+                mirror=True,
+                processes=["single_v_samples"],
+                groups=[
+                    "pixelMultiplicityStat",
+                    "muonCalibration",
+                    "experiment",
+                    "expNoLumi",
+                ],
+                baseName="pixel_multiplicity_stat_",
+                systAxes=["var"],
+                passToFakes=passSystToFakes,
+            )
 
     if dilepton and "run" in fitvar:
         # add ad-hoc normalization uncertainty uncorrelated across run bins
@@ -3311,9 +3670,10 @@ if __name__ == "__main__":
 
     logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
 
-    if "wwidth" in args.noi:
-        parser = parsing.set_parser_default(parser, "widthVariationW", ["48", "36"])
-        args = parser.parse_args()
+    # Resolve here rather than in the parser: the sensible default depends on whether
+    # the ABCD regions are fit axes, which is only known once --fitvar is parsed.
+    args.fakeEstimation = default_fake_estimation(args)
+    logger.info(f"Fake estimation mode: {args.fakeEstimation}")
 
     isUnfolding = args.analysisMode == "unfolding"
     isTheoryAgnostic = args.analysisMode in [
@@ -3326,6 +3686,14 @@ if __name__ == "__main__":
     if isUnfolding and "xsec" in args.noi:
         raise ValueError(
             "Options unfolding and fitting the xsec are incompatible. Please choose one or the other"
+        )
+
+    if args.noTheoryCorrsViaHelicities and set(args.theoryCorrsViaHelicities) != set(
+        rabbit_theory_helper.TheoryHelper.from_hels_sources
+    ):
+        raise ValueError(
+            "Options --noTheoryCorrsViaHelicities and --theoryCorrsViaHelicities are incompatible, "
+            "the former is a shorthand for the latter with no argument"
         )
 
     if isTheoryAgnostic:
@@ -3344,12 +3712,22 @@ if __name__ == "__main__":
             "Fitting multiple channels with 'wwidth' or decorMassWidth is not currently supported since this can lead to inconsistent treatment of mass variations between channels."
         )
 
-    writer = tensorwriter.TensorWriter(
+    writer_kwargs = dict(
         sparse=args.sparse,
         allow_negative_expectation=args.allowNegativeExpectation,
         systematic_type=args.systematicType,
         add_bin_by_bin_stat_to_data_cov=args.addMCStatToCovariance,
     )
+    # Forward the empty-bin-systematic knobs only when actually requested, so
+    # this script stays compatible with rabbit versions predating them (both
+    # are off by default; using them requires a rabbit with these TensorWriter
+    # arguments).
+    if args.clipSystVariations:
+        writer_kwargs["clip_syst_variations"] = args.clipSystVariations
+    if args.zeroSystLowNeff:
+        writer_kwargs["zero_syst_low_neff"] = args.zeroSystLowNeff
+        writer_kwargs["zero_syst_low_neff_procs"] = args.zeroSystLowNeffProcs
+    writer = tensorwriter.TensorWriter(**writer_kwargs)
 
     if args.fitresult is not None:
         # set data from external fitresult file
@@ -3358,10 +3736,9 @@ if __name__ == "__main__":
                 "Theoryfit for more than one channels is currently experimental"
             )
 
-        if args.fitresultResult is not None:
-            result_key = None if args.realData else "asimov"
-        else:
-            result_key = args.fitresultResult
+        result_key = args.fitresultResult
+        if result_key is None and not args.realData:
+            result_key = "asimov"
 
         fitresult, fitresult_meta = rabbit.io_tools.get_fitresult(
             args.fitresult[0], meta=True, result=result_key
@@ -3425,6 +3802,7 @@ if __name__ == "__main__":
             fitresult_data=fitresult_data,
             unfolding_scalemap=unfolding_scalemap,
         )
+        datagroups.logMCStatFoldSummary()
 
         if args.addBSMMixing is not None:
             # add masked channel for SM inclusive cross section with BSM variation
@@ -3487,7 +3865,24 @@ if __name__ == "__main__":
                 stat_only=args.doStatOnly or args.doStatOnlyMasked,
                 channel=f"{channel}_masked",
                 unfolding_scalemap=unfolding_scalemap,
+                unfolding_with_flow=args.unfoldingWithFlow,
             )
+
+            if args.unfoldingFullPhaseSpace:
+                # add masked channel in full phase space
+                datagroups_xnorm = setup(
+                    writer,
+                    args,
+                    ifile,
+                    f"{args.unfoldingLevel}_full",
+                    iLumiScale,
+                    genvar,
+                    genvar=genvar,
+                    stat_only=args.doStatOnly or args.doStatOnlyMasked,
+                    channel=f"{channel}_full_masked",
+                    unfolding_scalemap=unfolding_scalemap,
+                    unfolding_with_flow=True,
+                )
 
             if args.unfoldSimultaneousWandZ and datagroups.mode == "w_mass":
                 # for simultaneous unfolding of W and Z we need to add the noi variations on the Z background in the single lepton channel
@@ -3545,6 +3940,52 @@ if __name__ == "__main__":
         outfolder = f"{args.outfolder}/Combination_{''.join(unique_names)}{dir_append}/"
         outfile = "Combination"
     logger.info(f"Writing output to {outfile}")
+
+    # Embed the response matrix R and its gen total N_gen in the datacard
+    # (auxiliary group), for a parameter model that folds a gen-level prediction.
+    # Only inputs carrying both histograms are considered.
+    if args.storeResponseMatrix:
+        from wremnants.postprocessing.scetlib_ad import response_matrix
+
+        if args.responseMatrixGenBinning == "response":
+            resp_hist = response_matrix.RESPONSE_HIST
+            resp_gentotal = response_matrix.RESPONSE_GENTOTAL
+        else:
+            resp_hist = response_matrix.DEFAULT_HIST
+            resp_gentotal = response_matrix.DEFAULT_GENTOTAL
+        resp_inputs = [
+            f
+            for f in args.inputFile
+            if response_matrix.has_response(
+                f, hist_name=resp_hist, gen_total_name=resp_gentotal
+            )
+        ]
+        if len(resp_inputs) > 1:
+            raise RuntimeError(
+                f"Multiple inputs carry the response matrix: {resp_inputs}"
+            )
+        if not resp_inputs:
+            raise RuntimeError(
+                f"--storeResponseMatrix: no input carries both {resp_hist!r} and "
+                f"{resp_gentotal!r}"
+            )
+        logger.info(f"Embedding the response matrix {resp_hist} of {resp_inputs[0]}")
+        R_info = response_matrix.load_R(
+            resp_inputs[0], hist_name=resp_hist, gen_total_name=resp_gentotal
+        )
+        writer.add_auxiliary(
+            response_matrix.AUXILIARY_GROUP,
+            {
+                "R": R_info["R"],
+                "N_gen": R_info["N_gen"],
+                "reco_axes": [n for n, _ in R_info["reco_axes"]],
+                "gen_axes": [n for n, _ in R_info["gen_axes"]],
+                **{
+                    f"edges__{n}": e
+                    for n, e in R_info["reco_axes"] + R_info["gen_axes"]
+                },
+            },
+        )
 
     # propagate meta info into result file
     meta = {

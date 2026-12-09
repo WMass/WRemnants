@@ -902,6 +902,9 @@ def hist_to_variations(
         # all the axes have already been projected out, nothing else to do
         return hist_in
 
+    if "vars" not in hist_in.axes.name:
+        return hist_in
+
     nom_hist = hist_in[{"vars": 0}]
     nom_hist_sum = nom_hist[gen_sum_expr]
 
@@ -971,7 +974,6 @@ def scale_hist_up_down_corr_from_file(h, corr_file=None, corr_hist=None):
     return hVar
 
 
-# TODO: Integrate with rabbit to avoid code duplication
 def fake_nonclosure_byAxis(
     h,
     *args,
