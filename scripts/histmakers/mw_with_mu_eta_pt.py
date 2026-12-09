@@ -609,7 +609,7 @@ calib_filepaths = common.calib_filepaths
 closure_filepaths = common.closure_filepaths
 
 diff_weights_helper = (
-    ROOT.wrem.SplinesDifferentialWeightsHelper(calib_filepaths["tflite_file"])
+    muon_calibration.make_response_weight_helper(args)
     if (args.muonScaleVariation == "smearingWeightsSplines" or args.validationHists)
     else None
 )
