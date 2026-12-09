@@ -849,7 +849,8 @@ def make_parser(parser=None, argv=None):
             help=f"Theory correction (--theoryCorr entry, without '_Corr') for the {what}. "
             "Must be in the histmaker's --theoryCorr list (a --quarkMassCorr entry cannot be selected). "
             "It should be renormalised to its own member 0 (renorm=True in theory_corr_weight_map); "
-            "otherwise its member 0 differs from the nominal and the variation carries that difference.",
+            "otherwise its member 0 differs from the nominal and the variation carries that difference. "
+            "Only helicity-smoothed corrections (a stored <name>_CorrByHelicity) can be selected.",
         )
     parser.add_argument(
         "--scaleMinnloScale",

@@ -1371,6 +1371,20 @@ class TheoryHelper(object):
                 f"Not in the theoryCorr metadata: {', '.join(missing)}. "
                 "Cannot add the mb(c) mass uncertainty!"
             )
+        newnp_hists = [f"{c}{self._corr_sep}CorrByHelicity" for c in corrs_newnp]
+        if self.args.mbCorr or self.args.mcCorr:
+            stored = [r.get("output", {}) for r in self.datagroups.results.values()]
+            unstored = [
+                h
+                for h in newnp_hists
+                if not any(f"{self.datagroups.nominalName}_{h}" in o for o in stored)
+            ]
+            if unstored or not self.use_hels("PDFquarkMass"):
+                raise RuntimeError(
+                    "--mbCorr/--mcCorr select helicity-smoothed new-NP corrections only "
+                    f"(missing: {unstored or 'PDFquarkMass from helicities'}); with the "
+                    "flags unset the legacy pair or MiNNLO is used."
+                )
 
         from_minnlo = not (has_new_corrs or (has_old_corrs and "msht20" in pdfs[0]))
 
@@ -1401,8 +1415,7 @@ class TheoryHelper(object):
                 bhist = "pdfMSHT20mbrange"
         elif has_new_corrs:
             if self.use_hels("PDFquarkMass"):
-                bhist = f"{corrs_newnp[0]}_CorrByHelicity"
-                chist = f"{corrs_newnp[1]}_CorrByHelicity"
+                bhist, chist = newnp_hists
             else:
                 raise ValueError(
                     "Taking the mb variations from a new-NP theory correction is only supported when done via helicities."

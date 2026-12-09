@@ -82,30 +82,12 @@ def test_quark_mass_default_unchanged():
     ]
 
 
-def test_quark_mass_from_flags():
-    pdfs = ["ct18z", "msht20mcrange_renorm", "msht20mbrange_renorm"]
-    th, dg = make_helper([NOMINAL, MB, MC], pdfs, mbCorr=MB, mcCorr=MC)
-    th.add_quark_mass_vars()
-    assert dg.calls == [f"{MB}_CorrByHelicity", f"{MC}_CorrByHelicity"]
+MASS_PDFS = ["ct18z", "msht20mcrange_renorm", "msht20mbrange_renorm"]
+HELS = ["nominal", f"nominal_{MB}_CorrByHelicity", f"nominal_{MC}_CorrByHelicity"]
 
 
-def test_quark_mass_flag_without_new_corrs_raises():
-    # a flag set but the new-corr path not taken raises instead of using MiNNLO
-    pdfs = ["ct18z", "msht20mcrange_renorm", "msht20mbrange_renorm"]
-    for corrs, flags, missing in [
-        ([NOMINAL, MB, MC], dict(mbCorr="nope", mcCorr=MC), "nope (--mbCorr)"),
-        ([NOMINAL, MB, MC], dict(mbCorr=MB, mcCorr="nope"), "nope (--mcCorr)"),
-        ([NOMINAL, NEWNP_MB, NEWNP_MC], dict(mbCorr="nope"), "nope (--mbCorr)"),
-        ([NOMINAL, MB, MC], dict(mbCorr=MB), f"{NEWNP_MC} (--mcCorr default)"),
-    ]:
-        th, _ = make_helper(corrs, pdfs, **flags)
-        with pytest.raises(RuntimeError, match=re.escape(missing)):
-            th.add_quark_mass_vars()
-
-
-def test_quark_mass_flag_raise_reaches_add_all_theory_unc():
-    pdfs = ["ct18z", "msht20mcrange_renorm", "msht20mbrange_renorm"]
-    th, _ = make_helper([NOMINAL, MB, MC], pdfs, mbCorr=MB)
+def only_quark_mass_unc(th):
+    # stub out everything add_all_theory_unc calls before add_quark_mass_vars
     for name in (
         "add_nonpert_unc",
         "add_resum_unc",
@@ -114,8 +96,49 @@ def test_quark_mass_flag_raise_reaches_add_all_theory_unc():
         "add_pdf_uncertainty",
     ):
         setattr(th, name, lambda *a, **k: None)
+    return th
+
+
+def test_quark_mass_from_flags():
+    th, dg = make_helper([NOMINAL, MB, MC], MASS_PDFS, HELS, mbCorr=MB, mcCorr=MC)
+    th.add_quark_mass_vars()
+    assert dg.calls == [f"{MB}_CorrByHelicity", f"{MC}_CorrByHelicity"]
+
+
+def test_quark_mass_flag_without_new_corrs_raises():
+    # a flag set but the new-corr path not taken raises instead of using MiNNLO
+    for corrs, flags, missing in [
+        ([NOMINAL, MB, MC], dict(mbCorr="nope", mcCorr=MC), "nope (--mbCorr)"),
+        ([NOMINAL, MB, MC], dict(mbCorr=MB, mcCorr="nope"), "nope (--mcCorr)"),
+        ([NOMINAL, NEWNP_MB, NEWNP_MC], dict(mbCorr="nope"), "nope (--mbCorr)"),
+        ([NOMINAL, MB, MC], dict(mbCorr=MB), f"{NEWNP_MC} (--mcCorr default)"),
+    ]:
+        th, _ = make_helper(corrs, MASS_PDFS, HELS, **flags)
+        with pytest.raises(RuntimeError, match=re.escape(missing)):
+            th.add_quark_mass_vars()
+
+
+def test_quark_mass_flag_raise_reaches_add_all_theory_unc():
+    th, _ = make_helper([NOMINAL, MB, MC], MASS_PDFS, HELS, mbCorr=MB)
     with pytest.raises(RuntimeError, match="--mcCorr default"):
-        th.add_all_theory_unc()
+        only_quark_mass_unc(th).add_all_theory_unc()
+
+
+def test_quark_mass_flags_need_helicity_hists():
+    # the explicit legacy pair has no ByHelicity hists: raise, request nothing
+    pdfs = ["msht20", "msht20mcrange_renorm", "msht20mbrange_renorm"]
+    old_mb, old_mc = "scetlib_dyturboMSHT20mbrange", "scetlib_dyturboMSHT20mcrange"
+    stored = ["nominal", f"nominal_{old_mb}Corr", f"nominal_{old_mc}Corr"]
+    corrs = [NOMINAL, old_mb, old_mc]
+    th, dg = make_helper(corrs, pdfs, stored, mbCorr=old_mb, mcCorr=old_mc)
+    with pytest.raises(RuntimeError, match="helicity-smoothed"):
+        only_quark_mass_unc(th).add_all_theory_unc()
+    assert dg.calls == []
+    # flags set but the mass variations not taken from the helicity hists
+    th, dg = make_helper([NOMINAL, MB, MC], MASS_PDFS, HELS, mbCorr=MB, mcCorr=MC)
+    th.set_from_hels([])
+    with pytest.raises(RuntimeError, match="helicity-smoothed"):
+        only_quark_mass_unc(th).add_all_theory_unc()
 
 
 def test_quark_mass_old_np_needs_mb_and_mc():
