@@ -650,8 +650,10 @@ def build_graph(df, dataset):
     isZ = dataset.name in samples.zprocs
     isWorZ = isW or isZ
 
-    if isWorZ and dataset.name[0] in helicity_smoothing_helpers_procs.keys():
-        helicity_smoothing_helpers = helicity_smoothing_helpers_procs[dataset.name[0]]
+    if isWorZ:
+        helicity_smoothing_helpers = theory_corrections.get_helicity_smoothing_helpers(
+            helicity_smoothing_helpers_procs, dataset.name
+        )
     else:
         helicity_smoothing_helpers = {}
 

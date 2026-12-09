@@ -73,6 +73,8 @@ class Datagroups(object):
         self.groups = {}
         self.splitGroups = splitGroups
         self.procGroups = {}  # groups of groups for convenent definition of systematics
+        # {(member, syst): (alternative syst, axis, new axis name, new labels)}, see addHistSubstitution
+        self.histSubstitutions = {}
         self.nominalName = "nominal"
         self.rebinOp = None
         self.rebinBeforeSelection = False
@@ -634,8 +636,9 @@ class Datagroups(object):
                     logger.debug(
                         f"Forcing group member {member.name} to read the nominal hist for syst {syst}"
                     )
+                usedNominal = False
                 try:
-                    h = self.readHist(baseName, member, read_syst)
+                    h = self.readHistOrSubstitute(baseName, member, read_syst)
                     foundExact = True
                 except ValueError as e:
                     if nominalIfMissing:
@@ -643,6 +646,7 @@ class Datagroups(object):
                             f"{str(e)}. Using nominal hist {self.nominalName} instead"
                         )
                         h = self.readHist(self.nominalName, member, "")
+                        usedNominal = True
                     else:
                         logger.warning(str(e))
                         continue
@@ -661,7 +665,9 @@ class Datagroups(object):
                             f"No operation for member {i}: {member.name}/{procName}"
                         )
 
-                if preOpMap and member.name in preOpMap:
+                # the preOp acts on the variation; a member without it enters with
+                # its nominal, i.e. without variation (broadcast when summed)
+                if preOpMap and member.name in preOpMap and not usedNominal:
                     logger.debug(
                         f"Applying preOp to {member.name}/{procName} after loading"
                     )
@@ -1202,6 +1208,45 @@ class Datagroups(object):
             rename=rename,
         ):
             self.setRebinOp(a)
+
+    def addHistSubstitution(self, members, syst, alt_syst, axis, new_axis, labels):
+        """Members read the histogram of alt_syst for the systematic syst, with its category
+        axis `axis` renamed to `new_axis` and relabelled with `labels` (same order and number
+        of entries), e.g. weight-based PDF variations of a sample that has no theory-correction
+        histograms, so that one systematic acts on all members with the same nuisances
+        """
+        for m in members:
+            self.histSubstitutions[(m, syst)] = (alt_syst, axis, new_axis, list(labels))
+
+    def readHistOrSubstitute(self, baseName, proc, syst):
+        sub = self.histSubstitutions.get((proc.name, syst))
+        if sub is None:
+            return self.readHist(baseName, proc, syst)
+        alt_syst, axis, new_axis, labels = sub
+        logger.debug(f"Reading {alt_syst} for {proc.name} in place of {syst}")
+        try:
+            h = self.readHist(baseName, proc, alt_syst)
+        except ValueError as e:
+            raise RuntimeError(
+                f"Cannot substitute {alt_syst} for {syst} for {proc.name}: {e}"
+            ) from e
+        ax = h.axes[axis]
+        if len(ax) != len(labels):
+            # not a ValueError: that means "histogram missing" to the caller, which would
+            # silently fall back to the nominal
+            raise RuntimeError(
+                f"Cannot substitute {alt_syst} for {syst} for {proc.name}: "
+                f"{len(ax)} entries on axis {axis}, {len(labels)} expected"
+            )
+        new_ax = hist.axis.StrCategory(
+            labels, name=new_axis, overflow=ax.traits.overflow, growth=ax.traits.growth
+        )
+        hnew = hist.Hist(
+            *[new_ax if a.name == axis else a for a in h.axes],
+            storage=h.storage_type(),
+        )
+        hnew.view(flow=True)[...] = h.view(flow=True)
+        return hnew
 
     def readHist(self, baseName, proc, syst):
         output = self.results[proc.name]["output"]
