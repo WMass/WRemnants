@@ -1007,6 +1007,14 @@ def make_parser(parser=None, argv=None):
         help="scaling of calibration statistical uncertainty",
     )
     parser.add_argument(
+        "--resolutionSystHist",
+        type=str,
+        default="muonResolutionSyst_responseWeights",
+        help="Histogram (without the 'nominal_' prefix) to take the Resolution_correction "
+        "nuisances from, e.g. muonResolutionSyst_folded for the folded templates of "
+        "mw_with_mu_eta_pt.py --muonResolutionFolded; the nuisance names do not change",
+    )
+    parser.add_argument(
         "--resolutionStatScaling",
         type=float,
         default=10.0,
@@ -3522,7 +3530,7 @@ def setup(
             and decorr_syst_var in fitvar
         ):
             datagroups.addSystematic(
-                "muonResolutionSyst_responseWeights",
+                args.resolutionSystHist,
                 name="muonResolutionSyst_responseWeightsDecorr",
                 mirror=True,
                 processes=["single_v_samples"],
@@ -3545,7 +3553,8 @@ def setup(
             )
         else:
             datagroups.addSystematic(
-                "muonResolutionSyst_responseWeights",
+                args.resolutionSystHist,
+                name="muonResolutionSyst_responseWeights",
                 mirror=True,
                 processes=["single_v_samples"],
                 groups=[
@@ -3665,7 +3674,7 @@ def setup(
 
         if not datagroups.args_from_metadata("noSmearing"):
             datagroups.addSystematic(
-                "muonResolutionSyst_responseWeights",
+                args.resolutionSystHist,
                 name="muonResolutionSyst_responseWeightsDecorr",
                 mirror=True,
                 processes=["single_v_samples"],
