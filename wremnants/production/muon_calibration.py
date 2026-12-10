@@ -20,6 +20,7 @@ logger = logging.child_logger(__name__)
 
 narf.clingutils.Declare('#include "muon_calibration.hpp"')
 narf.clingutils.Declare('#include "muon_response_quantile_splines.hpp"')
+narf.clingutils.Declare('#include "muon_response_folding.hpp"')
 narf.clingutils.Declare('#include "lowpu_utils.hpp"')
 narf.clingutils.Declare('#include "shift_smear_reweight_helpers.hpp"')
 
@@ -641,6 +642,157 @@ def add_resolution_uncertainty(
     results.append(muonResolutionSyst_responseWeights)
 
     return df
+
+
+def make_folded_resolution_helper(
+    response_helper,
+    smearing_uncertainty_helper,
+    axis_pt,
+    ipw=True,
+    pwindow_floor=0.05,
+):
+    """wrem::FoldedQuantileSplineResolutionHelper: folded templates of the resolution variations
+    of `smearing_uncertainty_helper` (wrem::SmearingUncertaintyHelperParametrized) from the
+    quantile-spline response model of `response_helper`
+    (wrem::QuantileSplineDifferentialWeightsHelper, shared read-only), on the reconstructed-pT
+    axis `axis_pt` (see muon_response_folding.hpp). With ipw, each muon is divided by its
+    probability to fall inside the pT range, floored at pwindow_floor. The output tensor has
+    the axes (pt, smearing_variation)."""
+    if (
+        type(response_helper).__cpp_name__
+        != "wrem::QuantileSplineDifferentialWeightsHelper"
+    ):
+        raise ValueError(
+            "The folded resolution templates need the quantile-spline response model "
+            "(--muonResponseSplines quantile)"
+        )
+    if not type(smearing_uncertainty_helper).__cpp_name__.startswith(
+        "wrem::SmearingUncertaintyHelperParametrized"
+    ):
+        raise ValueError(
+            "The folded resolution templates need the parametrized resolution variations "
+            "(--muonScaleVariation smearingWeightsSplines)"
+        )
+    (axis_var,) = smearing_uncertainty_helper.tensor_axes
+    helper = ROOT.wrem.FoldedQuantileSplineResolutionHelper[
+        axis_pt.size, axis_var.size, type(smearing_uncertainty_helper)
+    ](
+        response_helper,
+        smearing_uncertainty_helper,
+        ROOT.std.vector["double"](np.asarray(axis_pt.edges, dtype=np.float64).tolist()),
+        bool(ipw),
+        float(pwindow_floor),
+    )
+    helper.tensor_axes = [
+        hist.axis.Variable(
+            axis_pt.edges, name=axis_pt.name, underflow=False, overflow=False
+        ),
+        axis_var,
+    ]
+    return helper
+
+
+def add_folded_resolution_uncertainty(
+    df,
+    axes,
+    cols,
+    results,
+    folded_helper,
+    reco_sel_GF,
+    single_muon="goodMuons",
+    storage_type=hist.storage.Double(),
+):
+    """Book the folded resolution variation differences of the single selected muon
+    `single_muon`, with the generator match of the point weights (add_resolution_uncertainty):
+    its entry in the gen-matched collection `reco_sel_GF`. The histogram
+    nominal_muonResolutionSyst_folded_delta has the axes of the nominal except pt, then the
+    tensor axes (pt, smearing_variation); convert_folded_resolution_hists turns it into the
+    templates after the event loop."""
+    if folded_helper is None:
+        return df
+    pt_axis_name = folded_helper.tensor_axes[0].name
+    df = df.Define(
+        "foldedRes_idx",
+        f"wrem::position_in_selection({single_muon}, {reco_sel_GF})",
+    )
+    df = df.Define("foldedRes_matched", "foldedRes_idx >= 0")
+    for var, ctype in (
+        ("recoEta", "float"),
+        ("recoCharge", "int"),
+        ("genPt", "float"),
+        ("genEta", "float"),
+        ("genCharge", "int"),
+    ):
+        df = df.Define(
+            f"foldedRes_{var}",
+            f"foldedRes_matched ? {ctype}({reco_sel_GF}_{var}[foldedRes_idx]) : {ctype}(0)",
+        )
+    df = df.Define(
+        "muonResolutionSyst_folded_tensor",
+        folded_helper,
+        [
+            "foldedRes_recoEta",
+            "foldedRes_recoCharge",
+            "foldedRes_matched",
+            "foldedRes_genPt",
+            "foldedRes_genEta",
+            "foldedRes_genCharge",
+            "nominal_weight",
+        ],
+    )
+    names = [a.name for a in axes]
+    ipt = names.index(pt_axis_name)
+    if not np.array_equal(axes[ipt].edges, folded_helper.tensor_axes[0].edges):
+        raise ValueError(
+            "The pt axis of the folded resolution templates differs from the nominal one"
+        )
+    results.append(
+        df.HistoBoost(
+            "nominal_muonResolutionSyst_folded_delta",
+            [a for i, a in enumerate(axes) if i != ipt],
+            [
+                *[c for i, c in enumerate(cols) if i != ipt],
+                "muonResolutionSyst_folded_tensor",
+            ],
+            tensor_axes=folded_helper.tensor_axes,
+            storage=storage_type,
+        )
+    )
+    return df
+
+
+def convert_folded_resolution_hists(resultdict, pt_axis_name="pt"):
+    """Turn nominal_muonResolutionSyst_folded_delta into nominal_muonResolutionSyst_folded =
+    nominal + folded difference, with the axes and meaning of
+    nominal_muonResolutionSyst_responseWeights (nominal axes, then smearing_variation).
+    """
+    key = "nominal_muonResolutionSyst_folded_delta"
+    for proc, res in resultdict.items():
+        if not isinstance(res, dict) or key not in res.get("output", {}):
+            continue
+        out = res["output"]
+        hdelta = out[key].get()
+        hnom = out["nominal"].get()
+        var_axis = hdelta.axes["smearing_variation"]
+        hout = hist.Hist(*hnom.axes, var_axis, storage=hist.storage.Double())
+        # inner bins of the variation axis (its flow bins, if any, stay empty)
+        lov = 1 if var_axis.traits.underflow else 0
+        vsl = slice(lov, lov + var_axis.size)
+        view = hout.view(flow=True)
+        view[..., vsl] = hnom.values(flow=True)[..., None]
+        # delta axes: nominal axes without pt, then (pt, smearing_variation)
+        ipt = list(hnom.axes.name).index(pt_axis_name)
+        d = np.moveaxis(hdelta.values(flow=True)[..., vsl], -2, ipt)
+        axpt = hnom.axes[pt_axis_name]
+        sl = [slice(None)] * view.ndim
+        lo = 1 if axpt.traits.underflow else 0
+        sl[ipt] = slice(lo, lo + axpt.size)
+        sl[-1] = vsl
+        # the flow bins of the other axes are present in both
+        view[tuple(sl)] += d
+        out["nominal_muonResolutionSyst_folded"] = wums.ioutils.H5PickleProxy(hout)
+        del out[key]
+        logger.info(f"{proc}: converted {key}")
 
 
 def make_muon_calibration_helper_single(
