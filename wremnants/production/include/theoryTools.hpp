@@ -209,46 +209,34 @@ makeHelicityMomentScaleTensor(const CSVars &csvars,
                               double original_weight = 1.0) {
 
   constexpr Eigen::Index nhelicity = NHELICITY;
-  constexpr Eigen::Index nmur = 3;
-  constexpr Eigen::Index nmuf = 3;
+  constexpr Eigen::Index nscales = 9;
 
-  constexpr std::array<Eigen::Index, 3> broadcastscales = {1, nmur, nmuf};
-  constexpr std::array<Eigen::Index, 3> broadcasthelicities = {nhelicity, 1, 1};
-  constexpr std::array<Eigen::Index, 3> reshapescale = {1, nmur, nmuf};
+  const auto moments = csAngularMoments(csvars);
+  const double *md = moments.data();
+  const double *sd = scale_tensor.data();
 
-  Eigen::TensorFixedSize<double, Eigen::Sizes<nhelicity, 1, 1>> moments =
-      csAngularMoments(csvars).reshape(broadcasthelicities);
-
-  return original_weight *
-         scale_tensor.reshape(reshapescale).broadcast(broadcasthelicities) *
-         moments.broadcast(broadcastscales);
+  helicity_scale_tensor_t res;
+  double *rd = res.data();
+  for (Eigen::Index is = 0; is < nscales; ++is) {
+    const double fac = original_weight * sd[is];
+    double *rp = rd + is * nhelicity;
+    for (Eigen::Index h = 0; h < nhelicity; ++h) {
+      rp[h] = fac * md[h];
+    }
+  }
+  return res;
 }
 
 helicity_helicity_tensor_t
 makeHelicityMomentHelicityTensor(const CSVars &csvars,
                                  double original_weight = 1.0) {
 
-  constexpr Eigen::Index nhelicity = NHELICITY;
+  const auto moments = csAngularMoments(csvars);
+  helicity_helicity_tensor_t hel_hel_tensor;
+  hel_hel_tensor.setZero();
 
-  constexpr std::array<Eigen::Index, 2> broadcasthels = {nhelicity, 1};
-  constexpr std::array<Eigen::Index, 2> broadcasthelicities = {1, nhelicity};
-  constexpr std::array<Eigen::Index, 2> reshapehelicities = {1, nhelicity};
-
-  Eigen::TensorFixedSize<double, Eigen::Sizes<nhelicity, 1>> moments =
-      csAngularMoments(csvars).reshape(broadcasthels);
-  helicity_helicity_tensor_t hel_hel_tensor =
-      original_weight *
-      moments.reshape(reshapehelicities).broadcast(broadcasthels) *
-      moments.broadcast(broadcasthelicities);
-
-  // Set all off-diagonal elements to 0
   for (int i = 0; i < NHELICITY; ++i) {
-    for (int j = 0; j < NHELICITY; ++j) {
-      if (i != j) {
-        hel_hel_tensor(i, j) = 0.0;
-      } else
-        hel_hel_tensor(i, i) = original_weight * moments(i);
-    }
+    hel_hel_tensor(i, i) = original_weight * moments(i);
   }
   return hel_hel_tensor;
 }
@@ -265,16 +253,19 @@ public:
                   double original_weight = 1.0) {
 
     constexpr Eigen::Index nhelicity = NHELICITY;
-
-    constexpr std::array<Eigen::Index, 2> broadcastpdf = {1, Npdfs};
-    constexpr std::array<Eigen::Index, 2> broadcasthelicities = {nhelicity, 1};
-    constexpr std::array<Eigen::Index, 2> reshapepdf = {1, Npdfs};
-    const auto moments = csAngularMoments(csvars).reshape(broadcasthelicities);
+    const auto moments = csAngularMoments(csvars);
+    const double *md = moments.data();
+    const double *pd = pdf_tensor.data();
 
     helicity_pdf_tensor_t helicity_pdf_tensor;
-    helicity_pdf_tensor =
-        original_weight * moments.broadcast(broadcastpdf) *
-        pdf_tensor.reshape(reshapepdf).broadcast(broadcasthelicities);
+    double *rd = helicity_pdf_tensor.data();
+    for (Eigen::Index ip = 0; ip < Npdfs; ++ip) {
+      const double fac = original_weight * pd[ip];
+      double *rp = rd + ip * nhelicity;
+      for (Eigen::Index h = 0; h < nhelicity; ++h) {
+        rp[h] = fac * md[h];
+      }
+    }
 
     return helicity_pdf_tensor;
   }

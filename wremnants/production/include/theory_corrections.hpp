@@ -123,33 +123,35 @@ public:
   tensor_t operator()(double mV, double yV, double ptV, int qV,
                       const CSVars &csvars, const scale_tensor_t &scale_tensor,
                       double nominal_weight) {
-    // denominator for each scale combination
-    constexpr std::array<Eigen::Index, 1> helicitydims = {0};
-    constexpr std::array<Eigen::Index, 3> broadcasthelicities = {nhelicity, 1,
-                                                                 1};
-    constexpr std::array<Eigen::Index, 3> reshapeden = {1, nmur, nmuf};
-
-    // pure angular terms without angular coeffs multiplied through
-    const auto angular = csAngularFactors(csvars).reshape(broadcasthelicities);
-
     static_assert(sizes.size() == 3);
     static_assert(nhelicity == NHELICITY);
 
-    constexpr std::array<Eigen::Index, 3> broadcastscales = {1, nmur, nmuf};
-    // now multiplied through by angular coefficients (1.0 for 1+cos^2theta
-    // term)
-    const tensor_t angular_with_coeffs = angular.broadcast(broadcastscales) *
-                                         base_t::get_tensor(mV, yV, ptV, qV);
+    // pure angular terms without angular coeffs multiplied through
+    const auto angular = csAngularFactors(csvars);
+    const auto &coeffs = base_t::get_tensor(mV, yV, ptV, qV);
 
-    auto denominator = angular_with_coeffs.sum(helicitydims)
-                           .reshape(reshapeden)
-                           .broadcast(broadcasthelicities);
+    const double *cdata = coeffs.data();
+    const double *adata = angular.data();
+    const double *sdata = scale_tensor.data();
 
-    constexpr std::array<Eigen::Index, 3> reshapescale = {1, nmur, nmuf};
-    auto scale =
-        scale_tensor.reshape(reshapescale).broadcast(broadcasthelicities);
-
-    return nominal_weight * scale * angular_with_coeffs / denominator;
+    tensor_t res;
+    double *rdata = res.data();
+    constexpr Eigen::Index nscales = nmur * nmuf;
+    for (Eigen::Index is = 0; is < nscales; ++is) {
+      const double *cp = cdata + is * nhelicity;
+      double *rp = rdata + is * nhelicity;
+      double denom = 0.0;
+      for (Eigen::Index h = 0; h < nhelicity; ++h) {
+        const double val = adata[h] * cp[h];
+        rp[h] = val;
+        denom += val;
+      }
+      const double factor = (nominal_weight * sdata[is]) / denom;
+      for (Eigen::Index h = 0; h < nhelicity; ++h) {
+        rp[h] *= factor;
+      }
+    }
+    return res;
   }
 };
 
@@ -176,20 +178,24 @@ public:
     static_assert(ncorrs == 2);
 
     const auto angular = csAngularFactors(csvars);
-    const auto coeffs = base_t::get_tensor(mV, yV, ptV, qV);
+    const auto &coeffs = base_t::get_tensor(mV, yV, ptV, qV);
 
-    constexpr std::array<Eigen::Index, 3> reshapedims = {nhelicity, 1, 1};
-    constexpr std::array<Eigen::Index, 3> broadcastdims = {1, ncorrs, nvars};
-    constexpr std::array<Eigen::Index, 1> reduceddims = {0};
+    const double *cdata = coeffs.data();
+    const double *adata = angular.data();
 
-    const auto coeffs_with_angular =
-        coeffs * angular.reshape(reshapedims).broadcast(broadcastdims);
-    const auto uncorr_hel = coeffs_with_angular.chip(0, 1);
-    const auto corr_hel = coeffs_with_angular.chip(1, 1);
-
-    const var_tensor_t corr_weight_vars = corr_hel.sum(reduceddims) /
-                                          uncorr_hel.sum(reduceddims) *
-                                          nominal_weight;
+    var_tensor_t corr_weight_vars;
+    double *odata = corr_weight_vars.data();
+    for (Eigen::Index v = 0; v < nvars; ++v) {
+      const double *u_ptr = cdata + (2 * v) * nhelicity;
+      const double *c_ptr = u_ptr + nhelicity;
+      double usum = 0.0;
+      double csum = 0.0;
+      for (Eigen::Index h = 0; h < nhelicity; ++h) {
+        usum += u_ptr[h] * adata[h];
+        csum += c_ptr[h] * adata[h];
+      }
+      odata[v] = (csum / usum) * nominal_weight;
+    }
 
     return corr_weight_vars; // dimensions: {nvars}
   }
