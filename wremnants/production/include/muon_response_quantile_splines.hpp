@@ -179,7 +179,8 @@ inline ClassModel make_class(const QuantileSplineClassInput &in,
   const std::size_t ncell = neta * 2;
   const int R = in.rank;
   const int npt = static_cast<int>(in.pknots.size()) - kDegP - 1;
-  if (in.nt.size() != ncell || in.ok.size() != ncell || npt < 1)
+  // a spline of degree p needs at least p + 1 coefficients
+  if (in.nt.size() != ncell || in.ok.size() != ncell || npt < kDegP + 1)
     throw std::runtime_error("QuantileSplineResponse: inconsistent input");
   const std::size_t ntmax = in.tknots.size() / ncell;
   if (in.tknots.size() != ncell * ntmax || in.V.size() != ncell * ntmax * R ||
@@ -199,7 +200,7 @@ inline ClassModel make_class(const QuantileSplineClassInput &in,
       continue;
     const int nt = in.nt[ic];
     const int nA = nt - kDegT - 1;
-    if (nt > static_cast<int>(ntmax) || nA < 1)
+    if (nt > static_cast<int>(ntmax) || nA < kDegT + 1)
       throw std::runtime_error("QuantileSplineResponse: bad number of knots");
     Spline &v = cell.v[0];
     v.p = kDegT;
@@ -385,7 +386,7 @@ public:
     pix_ = make_class(pix, neta);
     nopix_ = make_class(nopix, neta);
     const int nfrac = static_cast<int>(frac_pknots.size()) - kDegP - 1;
-    if (nfrac < 1 || frac_coef.size() != neta * 2 * nfrac)
+    if (nfrac < kDegP + 1 || frac_coef.size() != neta * 2 * nfrac)
       throw std::runtime_error("QuantileSplineResponse: inconsistent input");
     frac_.resize(neta * 2);
     for (std::size_t ic = 0; ic < neta * 2; ++ic) {
@@ -420,6 +421,9 @@ public:
                const double q, double &f, double &fp, double &fpp) const {
     using quantile_spline_detail::density;
     const std::size_t ic = ieta * 2 + icharge;
+    // The model of a class ends at |t| = 9: where q is beyond it, that class
+    // contributes no density and the weights are those of the other class.
+    // Only where the whole mixture vanishes the muon has no response weight.
     const bool okp =
         density(pix_, pix_.cells[ic], kappa_max_, pt, q, f, fp, fpp);
     if (pix_only_ || !pix_.cells[ic].ok || !nopix_.cells[ic].ok)
