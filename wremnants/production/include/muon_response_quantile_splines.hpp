@@ -39,6 +39,10 @@
 // QuantileSplineNoPixelProbabilityHelper returns, per muon, the probability
 // that it has no valid pixel hit given its generated kinematics and response,
 // for the response-based pixel multiplicity weights.
+//
+// QuantileSplineResponse::muon returns an evaluator of the CDF, the density
+// and its derivatives of one muon at many q (e.g. at the edges of the bins of
+// a template), with the pt dependent part of the model evaluated once.
 
 namespace wrem {
 
@@ -314,43 +318,67 @@ inline void quantile(const ClassModel &cm, const Cell &cell, const PtState &st,
     out[k] = contract(cell, st, cm.rank, k, tc);
 }
 
-// density and its first two derivatives at q; false if q is outside the model
-inline bool density(const ClassModel &cm, const Cell &cell,
-                    const double kappa_max, const double pt, const double q,
-                    double &f, double &fp, double &fpp) {
-  f = 0.;
-  fp = 0.;
-  fpp = 0.;
+// one cell at one generated pt: the pt functions and the range of q of the
+// model, Q(-kTMax) < q < Q(kTMax)
+struct CellState {
+  const ClassModel *cm = nullptr;
+  const Cell *cell = nullptr;
+  PtState st;
+  double qlo = 0.;
+  double qhi = 0.;
+};
+
+// false if the cell is not modelled
+inline bool cell_state(const ClassModel &cm, const Cell &cell,
+                       const double kappa_max, const double pt, CellState &cs) {
   if (!cell.ok)
     return false;
-  const PtState st = pt_state(cm, cell, kappa_max, pt);
+  cs.cm = &cm;
+  cs.cell = &cell;
+  cs.st = pt_state(cm, cell, kappa_max, pt);
   double val[4];
-  quantile(cm, cell, st, -kTMax, 0, val);
-  const double qlo = val[0];
-  quantile(cm, cell, st, kTMax, 0, val);
-  const double qhi = val[0];
-  if (!(q > qlo && q < qhi))
-    return false;
+  quantile(cm, cell, cs.st, -kTMax, 0, val);
+  cs.qlo = val[0];
+  quantile(cm, cell, cs.st, kTMax, 0, val);
+  cs.qhi = val[0];
+  return true;
+}
 
-  // Q(t) = q by Newton steps inside a bracket
-  quantile(cm, cell, st, 0., 0, val);
+// starting level of the search for Q(t) = q: (q - Q(0)) / half the distance
+// between Q(-1) and Q(1)
+inline double initial_level(const CellState &cs, const double q) {
+  double val[4];
+  quantile(*cs.cm, *cs.cell, cs.st, 0., 0, val);
   const double qmed = val[0];
-  quantile(cm, cell, st, 1., 0, val);
+  quantile(*cs.cm, *cs.cell, cs.st, 1., 0, val);
   double sig = val[0];
-  quantile(cm, cell, st, -1., 0, val);
+  quantile(*cs.cm, *cs.cell, cs.st, -1., 0, val);
   sig = 0.5 * (sig - val[0]);
-  double t = std::clamp((q - qmed) / (sig > 0. ? sig : 1e-3), -kTMax + 1e-6,
-                        kTMax - 1e-6);
+  return std::clamp((q - qmed) / (sig > 0. ? sig : 1e-3), -kTMax + 1e-6,
+                    kTMax - 1e-6);
+}
+
+// the level t with Q(t) = q, for Q(-kTMax) < q < Q(kTMax): Newton steps from
+// the start t inside the bracket (-kTMax, kTMax), bisection where a step
+// leaves it. With stop_newton, a Newton step below 1e-12 ends the search;
+// otherwise the search ends when a step or the bracket is below 1e-12, which
+// after convergence (a Newton step onto the bracket edge) can take tens of
+// bisections.
+inline double solve_level(const CellState &cs, const double q, double t,
+                          const bool stop_newton = false) {
+  double val[4];
   double lo = -kTMax;
   double hi = kTMax;
   for (int it = 0; it < 100; ++it) {
-    quantile(cm, cell, st, t, 1, val);
+    quantile(*cs.cm, *cs.cell, cs.st, t, 1, val);
     const double r = val[0] - q;
     if (r < 0.)
       lo = t;
     else
       hi = t;
     double tn = t - r / (val[1] > 0. ? val[1] : 1.);
+    if (stop_newton && val[1] > 0. && std::abs(tn - t) < 1e-12)
+      return tn;
     if (val[1] <= 0. || !(tn > lo) || !(tn < hi))
       tn = 0.5 * (lo + hi);
     const bool done = std::abs(tn - t) < 1e-12 || hi - lo < 1e-12;
@@ -358,8 +386,16 @@ inline bool density(const ClassModel &cm, const Cell &cell,
     if (done)
       break;
   }
+  return t;
+}
 
-  quantile(cm, cell, st, t, 3, val);
+// density and its first two derivatives at the level t, and Q'(t); false
+// where Q'(t) <= 0
+inline bool density_at_level(const CellState &cs, const double t, double &f,
+                             double &fp, double &fpp, double &qprime) {
+  double val[4];
+  quantile(*cs.cm, *cs.cell, cs.st, t, 3, val);
+  qprime = val[1];
   if (!(val[1] > 0.))
     return false;
   const double a = 1. / val[1];
@@ -371,7 +407,117 @@ inline bool density(const ClassModel &cm, const Cell &cell,
   return true;
 }
 
+// density and its first two derivatives at q; false if q is outside the model
+inline bool density(const ClassModel &cm, const Cell &cell,
+                    const double kappa_max, const double pt, const double q,
+                    double &f, double &fp, double &fpp) {
+  f = 0.;
+  fp = 0.;
+  fpp = 0.;
+  CellState cs;
+  if (!cell_state(cm, cell, kappa_max, pt, cs))
+    return false;
+  if (!(q > cs.qlo && q < cs.qhi))
+    return false;
+  const double t = solve_level(cs, q, initial_level(cs, q));
+  double qprime;
+  if (!density_at_level(cs, t, f, fp, fpp, qprime)) {
+    f = 0.;
+    fp = 0.;
+    fpp = 0.;
+    return false;
+  }
+  return true;
+}
+
+// CDF F, density f and its first two derivatives of one cell at one
+// generated pt, evaluated at a sequence of q: the pt functions are computed
+// once, the level is found analytically in the exponential tails and
+// elsewhere by a search that starts from the level of the previous q. F =
+// Phi(t) inside the range of the model, 0 below and 1 above it, where f = f' =
+// f'' = 0.
+class CellEvaluator {
+public:
+  CellEvaluator() = default;
+  CellEvaluator(const ClassModel &cm, const Cell &cell, const double kappa_max,
+                const double pt)
+      : ok_(cell_state(cm, cell, kappa_max, pt, cs_)) {}
+
+  bool ok() const { return ok_; }
+
+  // out: F, f, f', f''
+  void operator()(const double q, double *out) {
+    out[0] = 0.;
+    out[1] = 0.;
+    out[2] = 0.;
+    out[3] = 0.;
+    if (!ok_ || !(q > cs_.qlo))
+      return;
+    if (!(q < cs_.qhi)) {
+      out[0] = 1.;
+      return;
+    }
+    const double t = level(q);
+    out[0] = 0.5 * std::erfc(-t * 0.7071067811865476);
+    double qprime;
+    if (!density_at_level(cs_, t, out[1], out[2], out[3], qprime)) {
+      out[1] = 0.;
+      out[2] = 0.;
+      out[3] = 0.;
+    }
+    has_prev_ = true;
+    qprev_ = q;
+    tprev_ = t;
+    qprime_prev_ = qprime;
+  }
+
+private:
+  // Q(t) = q: in the exponential tails beyond the junctions by inversion of
+  //   Q = Q(Tj) + s Q'(Tj) (exp(kappa d) - 1) / kappa,   d = s (t - Tj),
+  // elsewhere by Newton steps, from the level of the previous q if that was
+  // between the junctions too
+  double level(const double q) const {
+    const PtState &st = cs_.st;
+    for (int is = 0; is < 2; ++is) {
+      const double s = is == 0 ? 1. : -1.;
+      const double dq = s * (q - st.q0[is]);
+      if (dq > 0. && st.q1[is] > 0.) {
+        const double kap = st.kappa[is];
+        const double x = dq / st.q1[is];
+        const double d = kap > 1e-12 ? std::log1p(kap * x) / kap : x;
+        if (kap * d < 50.)
+          return st.Tj[is] + s * d;
+      }
+    }
+    double t0;
+    if (has_prev_ && qprime_prev_ > 0. && tprev_ > st.Tj[1] &&
+        tprev_ < st.Tj[0]) {
+      t0 = tprev_ + (q - qprev_) / qprime_prev_;
+      if (!(t0 > -kTMax && t0 < kTMax))
+        t0 = initial_level(cs_, q);
+    } else {
+      t0 = initial_level(cs_, q);
+    }
+    return solve_level(cs_, q, t0, true);
+  }
+
+  CellState cs_;
+  bool ok_ = false;
+  bool has_prev_ = false;
+  double qprev_ = 0.;
+  double tprev_ = 0.;
+  double qprime_prev_ = 0.;
+};
+
 } // namespace quantile_spline_detail
+
+// CDF, density and its first two derivatives of the response at one q
+struct QuantileSplineValues {
+  double F = 0.;
+  double f = 0.;
+  double fp = 0.;
+  double fpp = 0.;
+};
 
 class QuantileSplineResponse {
 public:
@@ -470,6 +616,58 @@ public:
     return true;
   }
 
+  // The response of one muon of generated (pt, eta bin, charge index) at a
+  // sequence of q, with the class mixture and the conventions of density():
+  // the pt dependent part of the model is evaluated once per class. A class
+  // contributes F = 0 (below) or 1 (above) and f = f' = f'' = 0 where q is
+  // outside its range. Evaluation at decreasing or increasing q is fastest.
+  class MuonEvaluator {
+  public:
+    // false if the muon is outside the model (no pixel-class cell)
+    bool ok() const { return pix_.ok(); }
+
+    QuantileSplineValues operator()(const double q) {
+      QuantileSplineValues res;
+      double vp[4];
+      pix_(q, vp);
+      if (!mix_) {
+        res.F = vp[0];
+        res.f = vp[1];
+        res.fp = vp[2];
+        res.fpp = vp[3];
+        return res;
+      }
+      double vn[4];
+      nopix_(q, vn);
+      res.F = (1. - ph_) * vp[0] + ph_ * vn[0];
+      res.f = (1. - ph_) * vp[1] + ph_ * vn[1];
+      res.fp = (1. - ph_) * vp[2] + ph_ * vn[2];
+      res.fpp = (1. - ph_) * vp[3] + ph_ * vn[3];
+      return res;
+    }
+
+  private:
+    friend class QuantileSplineResponse;
+    quantile_spline_detail::CellEvaluator pix_;
+    quantile_spline_detail::CellEvaluator nopix_;
+    bool mix_ = false;
+    double ph_ = 0.;
+  };
+
+  MuonEvaluator muon(const double pt, const std::size_t ieta,
+                     const int icharge) const {
+    using quantile_spline_detail::CellEvaluator;
+    const std::size_t ic = ieta * 2 + icharge;
+    MuonEvaluator res;
+    res.pix_ = CellEvaluator(pix_, pix_.cells[ic], kappa_max_, pt);
+    res.mix_ = !pix_only_ && pix_.cells[ic].ok && nopix_.cells[ic].ok;
+    if (res.mix_) {
+      res.nopix_ = CellEvaluator(nopix_, nopix_.cells[ic], kappa_max_, pt);
+      res.ph_ = frac_nopix(ieta, icharge, pt);
+    }
+    return res;
+  }
+
 private:
   std::vector<double> eta_edges_;
   double kappa_max_;
@@ -528,6 +726,11 @@ public:
   }
 
   const QuantileSplineResponse &response() const { return *response_; }
+
+  // the model, to share it read-only with other helpers
+  std::shared_ptr<const QuantileSplineResponse> response_ptr() const {
+    return response_;
+  }
 
 private:
   std::shared_ptr<const QuantileSplineResponse> response_;
