@@ -657,7 +657,8 @@ def make_folded_resolution_helper(
     (wrem::QuantileSplineDifferentialWeightsHelper, shared read-only), on the reconstructed-pT
     axis `axis_pt` (see muon_response_folding.hpp). With ipw, each muon is divided by its
     probability to fall inside the pT range, floored at pwindow_floor. The output tensor has
-    the axes (pt, smearing_variation)."""
+    the axes (pt, foldedComponent): the differences of the variations, then the folded
+    nominal."""
     if (
         type(response_helper).__cpp_name__
         != "wrem::QuantileSplineDifferentialWeightsHelper"
@@ -687,7 +688,13 @@ def make_folded_resolution_helper(
         hist.axis.Variable(
             axis_pt.edges, name=axis_pt.name, underflow=False, overflow=False
         ),
-        axis_var,
+        hist.axis.Integer(
+            0,
+            axis_var.size + 1,
+            name="foldedComponent",
+            underflow=False,
+            overflow=False,
+        ),
     ]
     return helper
 
@@ -702,12 +709,13 @@ def add_folded_resolution_uncertainty(
     single_muon="goodMuons",
     storage_type=hist.storage.Double(),
 ):
-    """Book the folded resolution variation differences of the single selected muon
-    `single_muon`, with the generator match of the point weights (add_resolution_uncertainty):
-    its entry in the gen-matched collection `reco_sel_GF`. The histogram
-    nominal_muonResolutionSyst_folded_delta has the axes of the nominal except pt, then the
-    tensor axes (pt, smearing_variation); convert_folded_resolution_hists turns it into the
-    templates after the event loop."""
+    """Book the folded resolution variation differences and the folded nominal of the single
+    selected muon `single_muon`, with the generator match of the point weights
+    (add_resolution_uncertainty): its entry in the gen-matched collection `reco_sel_GF`.
+    nominal_muonResolutionSyst_folded_tensor has the axes of the nominal except pt, then the
+    tensor axes (pt, foldedComponent); nominal_muonResolutionSyst_foldedMatched (nominal axes)
+    is the realised yield of the same muons. convert_folded_resolution_hists turns them into
+    the templates after the event loop."""
     if folded_helper is None:
         return df
     pt_axis_name = folded_helper.tensor_axes[0].name
@@ -727,18 +735,22 @@ def add_folded_resolution_uncertainty(
             f"foldedRes_{var}",
             f"foldedRes_matched ? {ctype}({reco_sel_GF}_{var}[foldedRes_idx]) : {ctype}(0)",
         )
+    muon_cols = [
+        "foldedRes_recoEta",
+        "foldedRes_recoCharge",
+        "foldedRes_matched",
+        "foldedRes_genPt",
+        "foldedRes_genEta",
+        "foldedRes_genCharge",
+    ]
     df = df.Define(
         "muonResolutionSyst_folded_tensor",
         folded_helper,
-        [
-            "foldedRes_recoEta",
-            "foldedRes_recoCharge",
-            "foldedRes_matched",
-            "foldedRes_genPt",
-            "foldedRes_genEta",
-            "foldedRes_genCharge",
-            "nominal_weight",
-        ],
+        [*muon_cols, "nominal_weight"],
+    )
+    df = df.Define("foldedRes_contributes", folded_helper.selection(), muon_cols)
+    df = df.Define(
+        "foldedRes_matchedWeight", "foldedRes_contributes ? nominal_weight : 0."
     )
     names = [a.name for a in axes]
     ipt = names.index(pt_axis_name)
@@ -748,7 +760,15 @@ def add_folded_resolution_uncertainty(
         )
     results.append(
         df.HistoBoost(
-            "nominal_muonResolutionSyst_folded_delta",
+            "nominal_muonResolutionSyst_foldedMatched",
+            axes,
+            [*cols, "foldedRes_matchedWeight"],
+            storage=hist.storage.Double(),
+        )
+    )
+    results.append(
+        df.HistoBoost(
+            "nominal_muonResolutionSyst_folded_tensor",
             [a for i, a in enumerate(axes) if i != ipt],
             [
                 *[c for i, c in enumerate(cols) if i != ipt],
@@ -761,38 +781,66 @@ def add_folded_resolution_uncertainty(
     return df
 
 
-def convert_folded_resolution_hists(resultdict, pt_axis_name="pt"):
-    """Turn nominal_muonResolutionSyst_folded_delta into nominal_muonResolutionSyst_folded =
-    nominal + folded difference, with the axes and meaning of
-    nominal_muonResolutionSyst_responseWeights (nominal axes, then smearing_variation).
+def folded_resolution_template(N, F, d, M, clip=(0.1, 10.0)):
+    """Folded resolution templates from the nominal N, the folded nominal F, the folded
+    differences d (trailing variation axis) and the realised yield M of the contributing muons:
+    the expected weight of a muon reconstructed in a bin, wbar = clip(1 + d / F) where F > 0
+    (1 elsewhere), applied to the realised muons, N + (wbar - 1) M. Returns the templates, the
+    number of clipped (bin, variation) entries and the number of bins with M > 0 and F <= 0.
     """
-    key = "nominal_muonResolutionSyst_folded_delta"
+    N, F, M = (np.asarray(x)[..., None] for x in (N, F, M))
+    pos = F > 0
+    raw = 1.0 + np.divide(
+        d, F, out=np.zeros(np.broadcast_shapes(d.shape, F.shape)), where=pos
+    )
+    wbar = np.where(pos, np.clip(raw, *clip), 1.0)
+    nclip = int(np.count_nonzero(pos & ((raw < clip[0]) | (raw > clip[1]))))
+    nbad = int(np.count_nonzero((M[..., 0] > 0) & ~pos[..., 0]))
+    return N + (wbar - 1.0) * M, nclip, nbad
+
+
+def convert_folded_resolution_hists(resultdict, pt_axis_name="pt"):
+    """Build nominal_muonResolutionSyst_folded, with the axes and meaning of
+    nominal_muonResolutionSyst_responseWeights (nominal axes, then smearing_variation), from
+    nominal_muonResolutionSyst_folded_tensor and nominal_muonResolutionSyst_foldedMatched (see
+    folded_resolution_template). The folded nominal is kept as
+    nominal_muonResolutionSyst_foldedNominal, the tensor histogram is dropped."""
+    key = "nominal_muonResolutionSyst_folded_tensor"
     for proc, res in resultdict.items():
         if not isinstance(res, dict) or key not in res.get("output", {}):
             continue
         out = res["output"]
-        hdelta = out[key].get()
+        htensor = out[key].get()
         hnom = out["nominal"].get()
-        var_axis = hdelta.axes["smearing_variation"]
-        hout = hist.Hist(*hnom.axes, var_axis, storage=hist.storage.Double())
-        # inner bins of the variation axis (its flow bins, if any, stay empty)
-        lov = 1 if var_axis.traits.underflow else 0
-        vsl = slice(lov, lov + var_axis.size)
-        view = hout.view(flow=True)
-        view[..., vsl] = hnom.values(flow=True)[..., None]
-        # delta axes: nominal axes without pt, then (pt, smearing_variation)
+        hmatched = out["nominal_muonResolutionSyst_foldedMatched"].get()
+        ncomp = htensor.axes["foldedComponent"].size
+        var_axis = hist.axis.Integer(0, ncomp - 1, name="smearing_variation")
+        # tensor axes: nominal axes without pt, then (pt, foldedComponent); onto the
+        # nominal layout with flow bins, nothing in the flow bins of pt
         ipt = list(hnom.axes.name).index(pt_axis_name)
-        d = np.moveaxis(hdelta.values(flow=True)[..., vsl], -2, ipt)
         axpt = hnom.axes[pt_axis_name]
-        sl = [slice(None)] * view.ndim
+        t = np.moveaxis(htensor.values(flow=True), -2, ipt)
+        full = np.zeros(hnom.values(flow=True).shape + (ncomp,))
+        sl = [slice(None)] * full.ndim
         lo = 1 if axpt.traits.underflow else 0
         sl[ipt] = slice(lo, lo + axpt.size)
-        sl[-1] = vsl
-        # the flow bins of the other axes are present in both
-        view[tuple(sl)] += d
+        full[tuple(sl)] = t
+        F = full[..., -1]
+        tmpl, nclip, nbad = folded_resolution_template(
+            hnom.values(flow=True), F, full[..., :-1], hmatched.values(flow=True)
+        )
+        hout = hist.Hist(*hnom.axes, var_axis, storage=hist.storage.Double())
+        lov = 1 if var_axis.traits.underflow else 0
+        hout.view(flow=True)[..., lov : lov + var_axis.size] = tmpl
+        hF = hist.Hist(*hnom.axes, storage=hist.storage.Double())
+        hF.view(flow=True)[...] = F
         out["nominal_muonResolutionSyst_folded"] = wums.ioutils.H5PickleProxy(hout)
+        out["nominal_muonResolutionSyst_foldedNominal"] = wums.ioutils.H5PickleProxy(hF)
         del out[key]
-        logger.info(f"{proc}: converted {key}")
+        logger.info(
+            f"{proc}: folded resolution templates, {nclip} of {tmpl.size} (bin, variation) "
+            f"entries clipped, {nbad} bins with realised muons but no folded nominal"
+        )
 
 
 def make_muon_calibration_helper_single(

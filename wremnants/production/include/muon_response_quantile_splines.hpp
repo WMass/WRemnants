@@ -654,6 +654,12 @@ public:
     double ph_ = 0.;
   };
 
+  // whether the muons of (eta bin, charge index) are modelled, i.e.
+  // muon(...).ok()
+  bool modelled(const std::size_t ieta, const int icharge) const {
+    return pix_.cells[ieta * 2 + icharge].ok;
+  }
+
   MuonEvaluator muon(const double pt, const std::size_t ieta,
                      const int icharge) const {
     using quantile_spline_detail::CellEvaluator;
