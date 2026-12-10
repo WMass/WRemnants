@@ -65,6 +65,8 @@ def make_pdf_plot(
     flav_label = PARTON_FLAVOR_NAMES.get(str(flavor), flavor)
     ax1.set_ylabel(f"$x {flav_label}(x, Q^2)$", fontsize=32)
     ax1.legend(loc="upper left")
+    if args and args.title:
+        ax1.set_title(args.title, fontsize=22)
     ax1.tick_params(labelsize=24)
     ax1.text(
         0.98,
@@ -127,6 +129,7 @@ def main():
     )
     parser.add_argument("-o", "--outpath", required=True, help="Output directory")
     parser.add_argument("--colors", nargs="+", help="List of colors")
+    parser.add_argument("--title", help="Plot title")
     parser.add_argument(
         "--ratioRange",
         nargs=2,
