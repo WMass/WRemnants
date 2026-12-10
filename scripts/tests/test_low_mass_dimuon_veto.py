@@ -3,9 +3,9 @@
 import math
 import unittest
 
-import ROOT
 import hist
 import numpy as np
+import ROOT
 
 from wremnants.production.low_mass_dimuon import LowMassDimuonTemplates
 from wremnants.production.muon_selections import apply_low_mass_dimuon_veto

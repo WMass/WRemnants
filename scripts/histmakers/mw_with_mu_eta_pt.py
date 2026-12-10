@@ -621,9 +621,10 @@ vertex_helper = vertex.make_vertex_helper(era=era)
 calib_filepaths = common.calib_filepaths
 closure_filepaths = common.closure_filepaths
 
+# Resolution and closure use the spline response for every analytic scale model.
 diff_weights_helper = (
     ROOT.wrem.SplinesDifferentialWeightsHelper(calib_filepaths["tflite_file"])
-    if (args.muonScaleVariation == "smearingWeightsSplines" or args.validationHists)
+    if args.muonScaleVariation != "onnxReweight" or args.validationHists
     else None
 )
 
