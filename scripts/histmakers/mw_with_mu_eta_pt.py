@@ -47,6 +47,7 @@ from wremnants.production.histmaker_tools import (
     scale_to_data,
     write_analysis_output,
 )
+from wremnants.production.low_mass_dimuon import LowMassDimuonTemplates
 
 parser.add_argument(
     "--noGenMatchMC",
@@ -100,6 +101,17 @@ parser.add_argument(
     "--selectVetoEventsMC",
     action="store_true",
     help="Select events which fail the veto, by enforcing at least two prompt postFSR muons in acceptance",
+)
+low_mass_dimuon = parser.add_mutually_exclusive_group()
+low_mass_dimuon.add_argument(
+    "--noLowMassDimuonVeto",
+    action="store_true",
+    help="Disable the default veto on low-mass opposite-sign dimuon pairs",
+)
+low_mass_dimuon.add_argument(
+    "--invertLowMassDimuonVeto",
+    action="store_true",
+    help="Select only events with a companion that satisfies the low mass dimuon veto",
 )
 parser.add_argument(
     "--noTrigger",
@@ -1072,6 +1084,11 @@ def build_graph(df, dataset):
 
     # the corrected RECO muon kinematics, which is intended to be used as the nominal
     df = muon_calibration.define_corrected_reco_muon_kinematics(df)
+
+    if not args.noLowMassDimuonVeto:
+        df = muon_selections.apply_low_mass_dimuon_veto(
+            df, invert=args.invertLowMassDimuonVeto
+        )
 
     df = muon_selections.select_standalone_muons(
         df, dataset, args.trackerMuons, "goodMuons"
@@ -2103,6 +2120,9 @@ def build_graph(df, dataset):
             )
         )
 
+    if args.invertLowMassDimuonVeto:
+        df = LowMassDimuonTemplates(df, results, axis_fakes_pt, axes_abcd)
+
     if args.poiAsNoi:
         if (
             args.theoryAgnostic
@@ -2712,15 +2732,27 @@ if args.sequentialEventLoops:
 else:
     dataset_sets = [datasets]
 
+template_names = (
+    ["nominal", "lowMassDimuon"] if args.invertLowMassDimuonVeto else ["nominal"]
+)
 for loop_datasets in dataset_sets:
     resultdict = narf.build_and_run(loop_datasets, build_graph)
-    if not args.onlyMainHistograms and args.muonScaleVariation == "smearingWeightsGaus":
-        logger.debug("Apply smearingWeights")
-        muon_calibration.transport_smearing_weights_to_reco(
-            resultdict, smearing_weights_procs, nonClosureScheme=args.nonClosureScheme
-        )
-    if args.validationHists:
-        muon_validation.muon_scale_variation_from_manual_shift(resultdict)
+    for base_name in template_names:
+        if (
+            not args.onlyMainHistograms
+            and args.muonScaleVariation == "smearingWeightsGaus"
+        ):
+            logger.debug("Apply smearingWeights")
+            muon_calibration.transport_smearing_weights_to_reco(
+                resultdict,
+                smearing_weights_procs,
+                nonClosureScheme=args.nonClosureScheme,
+                base_name=base_name,
+            )
+        if args.validationHists:
+            muon_validation.muon_scale_variation_from_manual_shift(
+                resultdict, base_name=base_name
+            )
 
     if not args.noScaleToData and not args.sequentialEventLoops:
         scale_to_data(resultdict)

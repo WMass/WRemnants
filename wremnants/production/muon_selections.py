@@ -168,6 +168,20 @@ def select_good_muons(
     return df
 
 
+def apply_low_mass_dimuon_veto(df, invert=False):
+    """Test the single selected analysis muon against all other standard KF muons."""
+    df = df.Define(
+        "lowMassDimuonPair",
+        "wrem::lowMassDimuonPair(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
+        "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
+        "Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz)",
+    )
+    df = df.Define("lowMassDimuonMass", "lowMassDimuonPair.first")
+    if invert:
+        return df.Filter("lowMassDimuonMass >= 0.", "invertedLowMassDimuonVeto")
+    return df.Filter("lowMassDimuonMass < 0.", "lowMassDimuonVeto")
+
+
 def define_trigger_muons(
     df, name_first="trigMuons", name_second="nonTrigMuons", dilepton=False
 ):

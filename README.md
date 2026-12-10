@@ -111,6 +111,18 @@ Make histograms for WMass (similar for other scripts such as `mz_wlike_with_mu_e
 python WRemnants/scripts/histmakers/mw_with_mu_eta_pt.py -o outputFolder/
 ```
 
+The W histmaker applies the low mass dimuon veto by default. It rejects an event
+if the selected muon has an opposite-sign, loose-ID KF companion with
+`Muon_pt > 3 GeV`, `|Muon_eta| < 2.4`, ΔR < 1.0, pair mass < 12 GeV and
+|dz(tag) − dz(companion)| < 0.2 cm. Use `--noLowMassDimuonVeto` to keep both
+categories or `--invertLowMassDimuonVeto` to keep only events with such a pair.
+
+In inverted mode, the `lowMassDimuon` histogram and its systematic variations
+store the lowest qualifying pair mass once per event. The `mllCompanion` axis has 60
+bins from 0 to 12 GeV. The templates use the nominal `mt` and `relIso` axes
+and the coarse tag `pt` axis used by the fake-rate selectors. Select the family
+in `scripts/rabbit/setupRabbit.py` with `--baseName lowMassDimuon`.
+
 ### Fit preparation production
 
 Make the inputs for the fit.
