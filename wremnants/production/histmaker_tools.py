@@ -42,7 +42,8 @@ def _sum_hists_inplace(histograms):
     if len(histograms) == 1:
         return acc
     if hasattr(acc, "view") and all(
-        hasattr(h, "view") and h.axes == acc.axes for h in histograms[1:]
+        hasattr(h, "view") and h.axes == acc.axes and h.storage_type == acc.storage_type
+        for h in histograms[1:]
     ):
         v_acc = acc.view(flow=True)
         names = v_acc.dtype.names
