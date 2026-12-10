@@ -1,3 +1,4 @@
+import concurrent.futures
 import os
 import time
 
@@ -17,6 +18,54 @@ narf.clingutils.Declare('#include "histHelpers.hpp"')
 logger = logging.child_logger(__name__)
 
 
+def _scale_hist_inplace(histo, scale):
+    if hasattr(histo, "view"):
+        view = histo.view(flow=True)
+        names = view.dtype.names
+        if (
+            names is not None
+            and "value" in names
+            and "variance" in names
+            and len(names) == 2
+        ):
+            view["value"] *= scale
+            view["variance"] *= scale * scale
+            return
+        if names is None:
+            view *= scale
+            return
+    histo *= scale
+
+
+def _sum_hists_inplace(histograms):
+    acc = histograms[0]
+    if len(histograms) == 1:
+        return acc
+    if hasattr(acc, "view") and all(
+        hasattr(h, "view") and h.axes == acc.axes for h in histograms[1:]
+    ):
+        v_acc = acc.view(flow=True)
+        names = v_acc.dtype.names
+        if (
+            names is not None
+            and "value" in names
+            and "variance" in names
+            and len(names) == 2
+        ):
+            for h in histograms[1:]:
+                vh = h.view(flow=True)
+                v_acc["value"] += vh["value"]
+                v_acc["variance"] += vh["variance"]
+            return acc
+        if names is None:
+            for h in histograms[1:]:
+                v_acc += h.view(flow=True)
+            return acc
+    for h in histograms[1:]:
+        acc += h
+    return acc
+
+
 def scale_to_data(result_dict):
     # scale histograms by lumi*xsec/sum(gen weights)
     time0 = time.time()
@@ -32,6 +81,7 @@ def scale_to_data(result_dict):
         lumi = sum(lumi)
 
     logger.warning(f"Scale histograms with luminosity = {lumi} /fb")
+    work = []
     for d_name, result in result_dict.items():
         if result["dataset"]["is_data"]:
             continue
@@ -47,14 +97,35 @@ def scale_to_data(result_dict):
         result["weight_sum"] = result["weight_sum"] * scale
 
         for h_name, histogram in result["output"].items():
-
             histo = histogram.get()
-
-            histo *= scale
+            nbytes = histo.view(flow=True).nbytes if hasattr(histo, "view") else 0
+            work.append((nbytes, histo, scale))
 
         if "cutflow" in result:
             for selection in result["cutflow"].keys():
                 result["cutflow"][selection] = result["cutflow"][selection] * scale
+
+    if work:
+        # Longest-processing-time-first ordering minimizes tail latency across large histograms
+        work.sort(key=lambda item: item[0], reverse=True)
+        n_workers = min(
+            32,
+            max(
+                1,
+                (
+                    ROOT.ROOT.GetThreadPoolSize()
+                    if ROOT.ROOT.IsImplicitMTEnabled()
+                    else (os.cpu_count() or 1)
+                ),
+            ),
+            len(work),
+        )
+        if n_workers > 1 and sum(item[0] for item in work) >= 8 * 1024 * 1024:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as pool:
+                list(pool.map(lambda item: _scale_hist_inplace(item[1], item[2]), work))
+        else:
+            for _, histo, scale in work:
+                _scale_hist_inplace(histo, scale)
 
     logger.info(f"Scale to data: {time.time() - time0}")
 
@@ -107,6 +178,7 @@ def aggregate_groups(datasets, result_dict, groups_to_aggregate):
             to_del.append(name)
 
         output = {}
+        agg_work = []
         for h_name, histograms in members.items():
 
             if len(histograms) != resdict["n_members"]:
@@ -115,7 +187,41 @@ def aggregate_groups(datasets, result_dict, groups_to_aggregate):
                 )
                 logger.warning("Summing them up probably leads to wrong behaviour")
 
-            output[h_name] = ioutils.H5PickleProxy(sum(histograms))
+            nbytes = (
+                histograms[0].view(flow=True).nbytes
+                if hasattr(histograms[0], "view")
+                else 0
+            )
+            agg_work.append((nbytes, h_name, histograms))
+
+        if agg_work:
+            agg_work.sort(key=lambda item: item[0], reverse=True)
+            n_workers = min(
+                32,
+                max(
+                    1,
+                    (
+                        ROOT.ROOT.GetThreadPoolSize()
+                        if ROOT.ROOT.IsImplicitMTEnabled()
+                        else (os.cpu_count() or 1)
+                    ),
+                ),
+                len(agg_work),
+            )
+            if n_workers > 1 and sum(item[0] for item in agg_work) >= 8 * 1024 * 1024:
+                with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=n_workers
+                ) as pool:
+                    summed = list(
+                        pool.map(lambda item: _sum_hists_inplace(item[2]), agg_work)
+                    )
+                for (_, h_name, _), h_sum in zip(agg_work, summed):
+                    output[h_name] = ioutils.H5PickleProxy(h_sum)
+            else:
+                for _, h_name, histograms in agg_work:
+                    output[h_name] = ioutils.H5PickleProxy(
+                        _sum_hists_inplace(histograms)
+                    )
 
         result_dict[group] = resdict
         result_dict[group]["output"] = output

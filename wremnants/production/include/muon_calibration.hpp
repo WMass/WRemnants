@@ -122,18 +122,21 @@ protected:
                                  const U &parms) const {
 
     const auto nparms = idxs.size();
+    const auto &idxmap = *idxmap_;
+    const float *j0 = jac.data();
+    const float *j1 = j0 + nparms;
+    const float *j2 = j1 + nparms;
 
-    const Eigen::Map<
-        const Eigen::Matrix<float, NJac, Eigen::Dynamic, Eigen::RowMajor>>
-        jacMap(jac.data(), NJac, nparms);
-
-    Eigen::VectorXd xtrk(nparms);
-    for (unsigned int i = 0; i < nparms; ++i) {
-      xtrk[i] = parms[(*idxmap_)[idxs[i]]];
+    double d0 = 0.0, d1 = 0.0, d2 = 0.0;
+    for (std::size_t i = 0; i < nparms; ++i) {
+      const double x = parms[idxmap[idxs[i]]];
+      d0 += double(j0[i]) * x;
+      d1 += double(j1[i]) * x;
+      d2 += double(j2[i]) * x;
     }
 
-    const Eigen::Matrix<double, 3, 1> curvmomcor =
-        curvmom + jacMap.template topRows<3>().template cast<double>() * xtrk;
+    const Eigen::Matrix<double, 3, 1> curvmomcor(
+        curvmom[0] + d0, curvmom[1] + d1, curvmom[2] + d2);
 
     if (curvmomcor.array().isNaN().any() || curvmomcor.array().isInf().any()) {
       return std::make_pair<V, int>(V(), -99);
