@@ -1358,6 +1358,7 @@ def build_graph(df, dataset):
             smooth3dsf=args.smooth3dsf,
             colNamePrefix="goodMuons",
             addWithTnpMuonVar=useTnpMuonVarForSF,
+            isOnium=dataset.group == "Quarkonia",
         )
         if not useTnpMuonVarForSF:
             df = df.Alias("goodMuons_tnpUT0", "goodMuons_uT0")

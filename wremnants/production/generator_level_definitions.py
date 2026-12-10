@@ -282,6 +282,26 @@ def define_intermediate_gen_vars(df, label, statusMin, statusMax):
 onia_3S1_pdgIds = (443, 100443, 553, 100553, 200553)
 
 
+def define_onium_vars(df):
+    """Define oniumGenIdx, the index in GenPart of the 3S1 onium that decays to leptons in the
+    onia samples (-1 if there is none)."""
+    if "oniumGenIdx" in df.GetColumnNames():
+        return df
+
+    isOnium = " || ".join(f"id == {i}" for i in onia_3S1_pdgIds)
+    return df.Define(
+        "oniumGenIdx",
+        f"""for (std::size_t i = 0; i < GenPart_pdgId.size(); i++) {{
+            const int lep = std::abs(GenPart_pdgId[i]);
+            const int m = GenPart_genPartIdxMother[i];
+            if (GenPart_status[i] != 1 || lep < 11 || lep > 16 || m < 0) continue;
+            const int id = std::abs(GenPart_pdgId[m]);
+            if ({isOnium}) return m;
+        }}
+        return -1;""",
+    )
+
+
 def define_postfsr_vars(df, mode=None, onia_as_prompt=False):
     if "postfsrLeptons" in df.GetColumnNames():
         logger.debug("PostFSR leptons are already defined, do nothing here.")
