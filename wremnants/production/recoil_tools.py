@@ -9,23 +9,17 @@ from wremnants.production import generator_level_definitions
 from wremnants.utilities import binning, common, samples
 from wremnants.utilities.io_tools import input_tools
 
-# prefer newer package if available
-# (This avoids the requirement to rebuild the tensorflow python library to fix the symbol collisions)
-try:
-    from ai_edge_litert.interpreter import Interpreter
-except:
-    import tensorflow as tf
 
-    Interpreter = tf.lite.Interpreter
+def _load_tflite_interpreter(fIn):
+    try:
+        from ai_edge_litert.interpreter import Interpreter
+    except Exception:
+        import tensorflow as tf
 
-# prefer newer package if available
-# (This avoids the requirement to rebuild the tensorflow python library to fix the symbol collisions)
-try:
-    from ai_edge_litert.interpreter import Interpreter
-except:
-    import tensorflow as tf
+        Interpreter = tf.lite.Interpreter
+    with open(fIn, "rb") as f:
+        return Interpreter(model_content=f.read())
 
-    Interpreter = tf.lite.Interpreter
 
 ROOT.gInterpreter.Declare('#include "recoil_tools.hpp"')
 ROOT.gInterpreter.Declare('#include "recoil_helper.hpp"')
@@ -44,9 +38,9 @@ def RecoilCalibrationHelper(fIn, args):
         logger.warning(f"Cannot find recoil tflite model {fIn}")
         logger.warning(f"Recoil corrections disabled")
         return None, None
-    with open(fIn, "rb") as f:
-        model = f.read()
-        interpreter = Interpreter(model_content=model)
+    nstat = int(ROOT.wrem.read_recoil_meta_nstat(fIn))
+    if nstat <= 0:
+        interpreter = _load_tflite_interpreter(fIn)
         meta = interpreter.get_signature_runner("meta")()["output_00000_00000"]
         nstat = int(meta[0])
 
@@ -64,15 +58,15 @@ def RecoilCalibrationSystematicHelpers(fIn):
     """
     if not os.path.exists(fIn):
         return {}
-    with open(fIn, "rb") as f:
-        interpreter = Interpreter(model_content=f.read())
+    sig_list = [
+        (str(p.first), int(p.second))
+        for p in ROOT.wrem.list_recoil_syst_signatures(fIn)
+    ]
 
     helpers = {}
-    for name, signature in sorted(interpreter.get_signature_list().items()):
-        if not name.startswith("syst_"):
-            continue
+    for name, n_inputs in sig_list:
         comp = "para" if "_para" in name else "perp"
-        if len(signature["inputs"]) == 3:
+        if n_inputs == 3:
             helper = ROOT.wrem.RecoilCalibrationSystematicHelper(fIn, name)
             inputs = ["pt", f"ut_{comp}", f"ut_{comp}_corr"]
         else:
