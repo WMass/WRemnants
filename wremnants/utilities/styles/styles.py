@@ -226,6 +226,8 @@ process_labels = {
 }
 
 axis_labels = {
+    "massShiftW100MeV": {"label": r"$\mathit{m}_\mathrm{W}$", "unit": "GeV"},
+    "widthW": {"label": r"$\Gamma_\mathrm{W}$", "unit": "GeV"},
     "pt": {"label": r"$\mathit{p}_{T}^{\mu}$", "unit": "GeV"},
     "ptGen": {"label": r"$\mathit{p}_{T}^{\mu}$", "unit": "GeV"},
     "ptW": {"label": r"$\mathit{p}_{T}^{\mu+MET}$", "unit": "GeV"},

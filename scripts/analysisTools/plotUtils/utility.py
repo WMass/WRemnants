@@ -60,6 +60,11 @@ colors_plots_ = {
     "EWandTop": ROOT.TColor.GetColor("#5790fc"),
 }
 
+colors_plots_CMSpalette_ = [
+    ROOT.TColor.GetColor(c)
+    for c in ["#e42536", "#5790fc", "#f89c20", "#964A8B", "#9c9ca1", "#7A21DD"]
+]
+
 legEntries_plots_ = {
     "Wmunu": "W^{#pm }#rightarrow^{ }#mu#nu",
     "Zmumu": "Z^{ }#rightarrow^{ }#mu#mu",
