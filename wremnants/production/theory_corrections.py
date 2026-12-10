@@ -8,6 +8,7 @@ import numpy as np
 import ROOT
 from scipy.interpolate import make_smoothing_spline
 
+from wremnants import vacuum_polarization
 from wremnants.production import generator_level_definitions, helicity_utils
 from wremnants.production.correctionsTensor_helper import (
     makeCorrectionsTensor,
@@ -463,6 +464,29 @@ def define_theory_weights_and_corrs(
     if "LHEPart_status" in df.GetColumnNames():
         df = generator_level_definitions.define_lhe_vars(df)
 
+    vp_table = getattr(args, "dyVacuumPolarization", None)
+    if vp_table and vacuum_polarization.applies_to_dataset(dataset_name):
+        if not df.HasColumn("massVlhe"):
+            raise ValueError(
+                f"{dataset_name}: DY vacuum polarization requires the LHE dimuon mass"
+            )
+        if (
+            args.theoryCorr
+            and not args.theoryCorrAltOnly
+            and args.theoryCorr[0] in helpers.get(dataset_name, {})
+            and args.theoryCorr[0] in theory_utils.valid_ew_theory_corrections()
+        ):
+            raise ValueError(
+                f"{dataset_name}: cannot combine DY vacuum polarization with central "
+                f"EW correction {args.theoryCorr[0]}"
+            )
+        vp = vacuum_polarization.load_vacuum_polarization(vp_table)
+        logger.info(
+            f"Applying SCETlib continuum photon rate to {dataset_name} "
+            f"using {vp_table} (sha256 {vp.sha256})"
+        )
+        df = df.Define("dy_vacuum_polarization_weight", vp.rdf_helper(), ["massVlhe"])
+
     if "powheg" not in dataset_name:
         # no preFSR particles in powheg samples
         df = generator_level_definitions.define_prefsr_vars(df)
@@ -554,6 +578,12 @@ def build_weight_expr(df, exclude_weights=[]):
     if "central_weight" in valid_cols:
         logger.info("Adding additional central weight 'central_weight'")
         found_weights.append("central_weight")
+
+    if (
+        "dy_vacuum_polarization_weight" in valid_cols
+        and "dy_vacuum_polarization_weight" not in exclude_weights
+    ):
+        found_weights.append("dy_vacuum_polarization_weight")
 
     weight_expr = "*".join(found_weights)
 
