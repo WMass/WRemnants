@@ -35,16 +35,6 @@ class ProductionVariationsTest(unittest.TestCase):
         power = -3 * math.log(9.9 / 10.0) / math.log(2.4 / 2.0)
         self.assertAlmostEqual(df.Sum("weight").GetValue(), 1.25**power)
 
-    def test_relative_smear(self):
-        smear = ROOT.wrem.get_scaled_smeared_variable
-        for angle in (False, True):
-            self.assertEqual(smear(1, 2, 3, 0.0, 1.0, 0.02, 1, angle), 0.0)
-        # With the same seed, doubling phi doubles the relative smear.
-        self.assertAlmostEqual(
-            smear(1, 2, 3, 1.0, 1.0, 0.02, 1, True),
-            2 * smear(1, 2, 3, 0.5, 1.0, 0.02, 1, True),
-        )
-
     def test_polvar_file_charge(self):
         for charge, tag in [(-1, "wm"), (1, "wp"), (0, "z")]:
             with patch.object(

@@ -118,6 +118,11 @@ jobs:
             { echo "Syntax error in {}"; exit 1; }
           '
 
+      - name: Test production variations and muon weight helpers
+        run: >-
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh
+          -m unittest scripts.tests.test_production_variations scripts.tests.test_muon_weight_helpers
+
   setenv:
     runs-on: [self-hosted, linux, x64]
     needs: linting

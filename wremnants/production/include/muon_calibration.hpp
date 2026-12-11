@@ -387,10 +387,10 @@ RVec<double> smearGenQop(unsigned int run, unsigned int lumi,
                          const RVec<RVec<float>> &cov,
                          const RVec<double> &qop) {
   // Draw once per original reco muon so overlapping selections agree.
+  constexpr unsigned int smearGenQopSalt = 0x29137669u;
   std::seed_seq seed{
       run, lumi, static_cast<unsigned int>(event),
-      static_cast<unsigned int>(event >> 32),
-      static_cast<unsigned int>(std::hash<std::string>{}("smearGenQop"))};
+      static_cast<unsigned int>(event >> 32), smearGenQopSalt};
   std::mt19937 rng(seed);
   std::normal_distribution<double> gaussian;
   RVec<double> smeared;
