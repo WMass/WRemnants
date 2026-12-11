@@ -35,6 +35,10 @@
 // i.e. the same quantities as SplinesDifferentialWeightsHelper, so that the
 // scale and resolution weight helpers work with either. Muons outside the
 // range of the model get the pair (0, 0).
+//
+// QuantileSplineNoPixelProbabilityHelper returns, per muon, the probability
+// that it has no valid pixel hit given its generated kinematics and response,
+// for the response-based pixel multiplicity weights.
 
 namespace wrem {
 
@@ -439,6 +443,33 @@ public:
     return f > 0.;
   }
 
+  // probability that a muon of generated (pt, eta bin, charge index) with
+  // response q has no valid pixel hit,
+  //   f0 = phi f_nopix(q) / ((1 - phi) f_pix(q) + phi f_nopix(q)),
+  // with phi the pixel-less fraction at pt, independent of pix_only; false
+  // where a class of the cell is not modelled or neither class has density
+  // at q
+  bool prob_nopix(const double pt, const std::size_t ieta, const int icharge,
+                  const double q, double &f0) const {
+    using quantile_spline_detail::density;
+    const std::size_t ic = ieta * 2 + icharge;
+    f0 = 0.;
+    if (!pix_.cells[ic].ok || !nopix_.cells[ic].ok)
+      return false;
+    double fpix;
+    double fnopix;
+    double fp;
+    double fpp;
+    density(pix_, pix_.cells[ic], kappa_max_, pt, q, fpix, fp, fpp);
+    density(nopix_, nopix_.cells[ic], kappa_max_, pt, q, fnopix, fp, fpp);
+    const double ph = frac_nopix(ieta, icharge, pt);
+    const double fall = (1. - ph) * fpix + ph * fnopix;
+    if (!(fall > 0.) || !std::isfinite(fall))
+      return false;
+    f0 = ph * fnopix / fall;
+    return true;
+  }
+
 private:
   std::vector<double> eta_edges_;
   double kappa_max_;
@@ -455,6 +486,11 @@ public:
   QuantileSplineDifferentialWeightsHelper(QuantileSplineResponse &&response)
       : response_(std::make_shared<const QuantileSplineResponse>(
             std::move(response))) {}
+
+  // a model shared with other helpers
+  QuantileSplineDifferentialWeightsHelper(
+      std::shared_ptr<const QuantileSplineResponse> response)
+      : response_(std::move(response)) {}
 
   out_t operator()(const ROOT::VecOps::RVec<float> &recPts,
                    const ROOT::VecOps::RVec<float> &recEtas,
@@ -487,6 +523,57 @@ public:
       const double dweightdmu = -fp / f;
       const double tsig = 1. + 2. * q * fp / f + 0.5 * q * q * fpp / f;
       res.emplace_back(dweightdmu / qopgen, tsig / qopgen / qopgen);
+    }
+    return res;
+  }
+
+  const QuantileSplineResponse &response() const { return *response_; }
+
+private:
+  std::shared_ptr<const QuantileSplineResponse> response_;
+};
+
+// the model, to be shared read-only between helpers and threads
+inline std::shared_ptr<const QuantileSplineResponse>
+make_shared_quantile_spline_response(QuantileSplineResponse &&response) {
+  return std::make_shared<const QuantileSplineResponse>(std::move(response));
+}
+
+// Per muon, the probability f0 that it has no valid pixel hit given its
+// generated (pt, eta, charge) and its response q = (q/p)_reco / (q/p)_gen
+// (QuantileSplineResponse::prob_nopix, with q, the generated pt, the eta bin
+// and the charge index as in QuantileSplineDifferentialWeightsHelper), or -1
+// where there is none: no generated match (generated charge 0), reconstructed
+// charge different from the generated one, or no probability at q.
+class QuantileSplineNoPixelProbabilityHelper {
+public:
+  QuantileSplineNoPixelProbabilityHelper(
+      std::shared_ptr<const QuantileSplineResponse> response)
+      : response_(std::move(response)) {}
+
+  ROOT::VecOps::RVec<double>
+  operator()(const ROOT::VecOps::RVec<float> &recPts,
+             const ROOT::VecOps::RVec<float> &recEtas,
+             const ROOT::VecOps::RVec<int> &recCharges,
+             const ROOT::VecOps::RVec<float> &genPts,
+             const ROOT::VecOps::RVec<float> &genEtas,
+             const ROOT::VecOps::RVec<int> &genCharges) const {
+    const auto nmuons = recPts.size();
+    ROOT::VecOps::RVec<double> res(nmuons, -1.);
+    for (std::size_t i = 0; i < nmuons; ++i) {
+      if (genCharges[i] == 0 || recCharges[i] != genCharges[i] ||
+          !(genPts[i] > 0.))
+        continue;
+      const double qoprec =
+          recCharges[i] * 1. / (double(recPts[i]) * std::cosh(recEtas[i]));
+      const double qopgen =
+          genCharges[i] * 1. / (double(genPts[i]) * std::cosh(genEtas[i]));
+      const double q = qoprec / qopgen;
+      double f0 = 0.;
+      if (std::isfinite(q) &&
+          response_->prob_nopix(genPts[i], response_->eta_bin(genEtas[i]),
+                                genCharges[i] > 0 ? 1 : 0, q, f0))
+        res[i] = f0;
     }
     return res;
   }
