@@ -754,7 +754,7 @@ def build_graph(df, dataset):
     results = []
     df = nano_compat.define_nano_compat(df, args.nanoVersion)
     isW = dataset.group in ["Wmunu", "Wtaunu"]
-    isBSM = samples.is_bsm(dataset.name)
+    isBSM = dataset.name.startswith("WtoNMu")
     isWmunu = isBSM or dataset.group in ["Wmunu"]
     isZ = dataset.group in ["Zmumu", "Ztautau"]
     isZmumu = dataset.group in ["Zmumu"]

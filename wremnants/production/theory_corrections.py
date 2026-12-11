@@ -204,17 +204,14 @@ def load_corr_helpers(
     for proc in procs:
         corr_helpers[proc] = {}
         for i, generator in enumerate(generators):
-            if samples.is_bsm(proc):
-                if i == 0:
-                    label = "BSM"
-                elif generator in theory_corr_weight_map:
-                    logger.warning(
-                        f"Skipping theory correction {generator} for BSM process {proc} "
-                        "(requires MiNNLO LHEPdfWeight branches)"
-                    )
-                    continue
-                else:
-                    label = proc[0]
+            if samples.is_bsm(proc) and generator in theory_corr_weight_map:
+                logger.warning(
+                    f"Skipping theory correction {generator} for BSM process {proc} "
+                    "(requires MiNNLO LHEPdfWeight branches)"
+                )
+                continue
+            if proc.startswith("WtoNMu") and i == 0:
+                label = "BSM"
             else:
                 label = proc[0]
 
@@ -528,7 +525,7 @@ def define_theory_weights_and_corrs(
     )
 
     if args.highptscales:
-        df = df.Define("extra_weight", "MEParamWeightAltSet3[0]")
+        df = df.Define("extra_weight", "MEParamWeightAltSet3.at(0)")
     df = define_nominal_weight(df)
     df = define_pdf_columns(df, dataset_name, args.pdfs, args.altPdfOnlyCentral)
     df = define_breit_wigner_weights(df, dataset_name)

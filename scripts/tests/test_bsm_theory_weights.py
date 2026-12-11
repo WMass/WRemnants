@@ -71,12 +71,65 @@ def test_load_corr_helpers_skips_minnlo_pdf_corrs_for_bsm():
         "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfas",
     ]
     helpers = theory_corrections.load_corr_helpers(
-        ["WtoNMuMass50_2016PostVFP"], corrs, make_tensor=False
+        ["WtoNMuMass50_2016PostVFP", "WtoMuNuSMEFT_2016PostVFP"],
+        corrs,
+        make_tensor=False,
     )
-    bsm_helpers = helpers["WtoNMuMass50_2016PostVFP"]
-    assert "scetlib_dyturbo_CT18Z_N3p0LL_N2LO" in bsm_helpers
-    assert "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfvars" not in bsm_helpers
-    assert "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfas" not in bsm_helpers
+    for proc in ("WtoNMuMass50_2016PostVFP", "WtoMuNuSMEFT_2016PostVFP"):
+        bsm_helpers = helpers[proc]
+        assert "scetlib_dyturbo_CT18Z_N3p0LL_N2LO" in bsm_helpers
+        assert "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfvars" not in bsm_helpers
+        assert "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfas" not in bsm_helpers
+
+
+def test_load_corr_helpers_skips_pdf_corr_in_first_position_and_preserves_smeft_label(
+    tmp_path, monkeypatch
+):
+    loaded = []
+
+    def fake_load_corr_hist(fname, proc, histname):
+        loaded.append((fname, proc, histname))
+        return "stub_hist"
+
+    monkeypatch.setattr(theory_corrections, "load_corr_hist", fake_load_corr_hist)
+    monkeypatch.setattr(
+        theory_corrections, "postprocess_corr_hist", lambda corrh, numh=None: corrh
+    )
+
+    pdf_gen = "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfvars"
+    nom_gen = "scetlib_dyturbo_CT18Z_N3p0LL_N2LO"
+    for name in (
+        f"{pdf_gen}_CorrBSM.pkl.lz4",
+        f"{pdf_gen}_CorrW.pkl.lz4",
+        f"{nom_gen}_CorrBSM.pkl.lz4",
+        f"{nom_gen}_CorrW.pkl.lz4",
+    ):
+        (tmp_path / name).touch()
+
+    # First-position PDF-weight correction must still be skipped even when a
+    # matching CorrBSM / CorrW file exists.
+    helpers_pdf_first = theory_corrections.load_corr_helpers(
+        ["WtoNMuMass50_2016PostVFP", "WtoMuNuSMEFT_2016PostVFP"],
+        [pdf_gen],
+        make_tensor=False,
+        base_dir=str(tmp_path),
+    )
+    assert helpers_pdf_first["WtoNMuMass50_2016PostVFP"] == {}
+    assert helpers_pdf_first["WtoMuNuSMEFT_2016PostVFP"] == {}
+    assert loaded == []
+
+    # WtoNMu keeps CorrBSM while WtoMuNuSMEFT preserves CorrW.
+    helpers_nom = theory_corrections.load_corr_helpers(
+        ["WtoNMuMass50_2016PostVFP", "WtoMuNuSMEFT_2016PostVFP"],
+        [nom_gen],
+        make_tensor=False,
+        base_dir=str(tmp_path),
+    )
+    assert nom_gen in helpers_nom["WtoNMuMass50_2016PostVFP"]
+    assert nom_gen in helpers_nom["WtoMuNuSMEFT_2016PostVFP"]
+    assert [
+        (proc, fname.endswith(f"_Corr{proc}.pkl.lz4")) for fname, proc, _ in loaded
+    ] == [("BSM", True), ("W", True)]
 
 
 def test_cpp_weight_helpers_bounds_checked():
