@@ -1013,6 +1013,17 @@ def make_parser(parser=None, argv=None):
         help="scaling of resolution statistical uncertainty",
     )
     parser.add_argument(
+        "--pixelMultiplicityWeights",
+        type=str,
+        default=None,
+        choices=["response", "flag"],
+        help="""Kind of per-muon weights of the pixel multiplicity variations (histmaker
+        option --pixelMultiplicityWeights). Default: those the histmaker booked under the
+        standard names (nominal_pixelMultiplicity{Syst,Stat}). 'flag' with an output made
+        with '--pixelMultiplicityWeights both' takes the flag-based variations
+        (nominal_pixelMultiplicity{Syst,Stat}Flag); nuisance names and groups are the same.""",
+    )
+    parser.add_argument(
         "--correlatedAdHocA",
         type=float,
         default=0.0,
@@ -3552,8 +3563,32 @@ def setup(
     # the pixel multiplicity uncertainties are only booked for the v9 CVH refit, the v15
     # track fit fixes the pixel hit multiplicity (outputs without nanoVersion are v9)
     if datagroups.getMetaInfo()["args"].get("nanoVersion", "v9") == "v9":
+        # kind of weights under the standard names: response-based unless the histmaker
+        # ran with flag weights (outputs without the option are flag-based), or required
+        # pixel hits (flag weights in any case)
+        hm_args = datagroups.getMetaInfo()["args"]
+        pixel_weights_input = hm_args.get("pixelMultiplicityWeights", "flag")
+        pixel_weights_standard = (
+            "flag"
+            if pixel_weights_input == "flag" or hm_args.get("requirePixelHits", False)
+            else "response"
+        )
+        pixel_hist_suffix = ""
+        if args.pixelMultiplicityWeights not in [None, pixel_weights_standard]:
+            if (
+                args.pixelMultiplicityWeights == "flag"
+                and pixel_weights_input == "both"
+            ):
+                pixel_hist_suffix = "Flag"
+            else:
+                raise ValueError(
+                    f"--pixelMultiplicityWeights {args.pixelMultiplicityWeights}: the input has "
+                    f"the {pixel_weights_standard} pixel multiplicity variations only "
+                    f"(histmaker --pixelMultiplicityWeights {pixel_weights_input})"
+                )
         datagroups.addSystematic(
-            "pixelMultiplicitySyst",
+            f"pixelMultiplicitySyst{pixel_hist_suffix}",
+            name="pixelMultiplicitySyst",
             mirror=True,
             processes=["single_v_samples"],
             groups=[
@@ -3569,7 +3604,8 @@ def setup(
 
         if datagroups.args_from_metadata("pixelMultiplicityStat"):
             datagroups.addSystematic(
-                "pixelMultiplicityStat",
+                f"pixelMultiplicityStat{pixel_hist_suffix}",
+                name="pixelMultiplicityStat",
                 mirror=True,
                 processes=["single_v_samples"],
                 groups=[
