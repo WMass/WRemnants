@@ -690,6 +690,17 @@ if len(procsWithTheoryCorr):
 else:
     corr_helpers = {}
 
+upsilon_corrs = (
+    [args.upsilonCorr]
+    if getattr(args, "upsilonCorr", None) not in (None, "none")
+    else []
+)
+procsWithUpsilonCorr = [d.name for d in datasets if d.name in samples.upsilon_procs]
+if upsilon_corrs and procsWithUpsilonCorr:
+    corr_helpers.update(
+        theory_corrections.load_corr_helpers(procsWithUpsilonCorr, upsilon_corrs)
+    )
+
 # For polynominal variations
 if args.theoryAgnosticPolVar:
     theoryAgnostic_helpers_minus = makehelicityWeightHelper_polvar(
@@ -777,7 +788,10 @@ def build_graph(df, dataset):
     if args.noAuxiliaryHistograms:
         auxiliary_histograms = False
 
-    apply_theory_corr = theory_corrs and dataset.name in corr_helpers
+    dataset_theory_corrs = (
+        upsilon_corrs if dataset.name in samples.upsilon_procs else theory_corrs
+    )
+    apply_theory_corr = bool(dataset_theory_corrs) and dataset.name in corr_helpers
 
     cvh_helper = data_calibration_helper if dataset.is_data else mc_calibration_helper
     jpsi_helper = data_jpsi_crctn_helper if dataset.is_data else mc_jpsi_crctn_helper
@@ -2432,7 +2446,7 @@ def build_graph(df, dataset):
                 axes,
                 cols,
                 corr_helpers[dataset.name],
-                theory_corrs,
+                dataset_theory_corrs,
                 base_name="nominal",
                 modify_central_weight=not args.theoryCorrAltOnly,
                 isW=isW,

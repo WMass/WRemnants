@@ -153,6 +153,13 @@ wprocs = wprocs_minnlo + wprocs_alt + wprocs_bsm + wprocs_minnlo_2017G
 zprocs = zprocs_minnlo + zprocs_alt + zprocs_minnlo_2017G
 vprocs = wprocs + zprocs + vprocs_minnlo_2017G
 
+# private Pythia8 MuFilterPt20 Upsilon -> mu mu samples
+upsilon_procs = [
+    "Upsilon1SToMuMu_2016PostVFP",
+    "Upsilon2SToMuMu_2016PostVFP",
+    "Upsilon3SToMuMu_2016PostVFP",
+]
+
 zprocs_recoil = ["Zmumu_2016PostVFP"]
 # processes the recoil calibration is applied to in the W analysis: the signal and
 # the V+jets backgrounds, for which the recoil can be defined w.r.t. the gen boson

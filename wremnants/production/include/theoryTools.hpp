@@ -442,6 +442,78 @@ int selectGenPart(const ROOT::VecOps::RVec<int> &status,
   return selidx;
 }
 
+struct UpsilonPreFSR {
+  double mass = -1.0;
+  double pt = 0.0;
+  double absy = 0.0;
+  CSVars cs = {0.0, 0.0, 0.0, 1.0};
+};
+
+// Locate the unique decaying Upsilon(nS) -> mu+ mu- (including feed-down from
+// chi_b or higher states) and compute its pre-FSR Collins-Soper angles using
+// PHOTOS status-746 daughters when present or unmodified status-1 daughters.
+// Returns mass = -1.0 when the decay is absent, ambiguous, or lacks valid
+// pre-FSR daughters so CentralCorrByHelicityHelper hits the unit-weight
+// massVgen underflow bin.
+template <class Id, class M, class P, class F>
+UpsilonPreFSR upsilonPreFSR(const Id &pdgId, const M &motherIdx, const P &pt,
+                            const P &eta, const P &phi, const P &mass,
+                            const F &status, int targetPdgId) {
+  UpsilonPreFSR out;
+  int ndecays = 0;
+  int parent = -1, plus = -1, minus = -1, angleStatus = 0;
+  const std::size_t n = pdgId.size();
+  for (std::size_t p = 0; p < n; ++p) {
+    if (pdgId[p] != targetPdgId)
+      continue;
+    int pos = -1, neg = -1, prePos = -1, preNeg = -1;
+    int stableCount = 0, preCount = 0;
+    for (std::size_t j = 0; j < n; ++j) {
+      if (motherIdx[j] != static_cast<int>(p) || std::abs(pdgId[j]) != 13)
+        continue;
+      if (status[j] == 1) {
+        if (pdgId[j] == -13)
+          pos = static_cast<int>(j);
+        else
+          neg = static_cast<int>(j);
+        ++stableCount;
+      } else if (status[j] == 746) {
+        if (pdgId[j] == -13)
+          prePos = static_cast<int>(j);
+        else
+          preNeg = static_cast<int>(j);
+        ++preCount;
+      }
+    }
+    if (stableCount != 2 || pos < 0 || neg < 0)
+      continue;
+    ++ndecays;
+    parent = static_cast<int>(p);
+    angleStatus = preCount == 0
+                      ? 1
+                      : (preCount == 2 && prePos >= 0 && preNeg >= 0 ? 746 : 0);
+    plus = preCount == 0 ? pos : prePos;
+    minus = preCount == 0 ? neg : preNeg;
+  }
+  if (ndecays != 1 || angleStatus == 0)
+    return out;
+  const PtEtaPhiMVector boson(pt[parent], eta[parent], phi[parent],
+                              mass[parent]);
+  const PtEtaPhiMVector muPlus(pt[plus], eta[plus], phi[plus], muon_mass);
+  const PtEtaPhiMVector muMinus(pt[minus], eta[minus], phi[minus], muon_mass);
+  const auto angles = csSineCosThetaPhiTransported(muPlus, muMinus, boson);
+  if (!(std::isfinite(boson.M()) && std::isfinite(boson.Pt()) &&
+        std::isfinite(boson.Rapidity()) && std::isfinite(angles.costheta) &&
+        std::isfinite(angles.sintheta) && std::isfinite(angles.cosphi) &&
+        std::isfinite(angles.sinphi)))
+    return out;
+  out.mass = boson.M();
+  out.pt = boson.Pt();
+  out.absy = std::abs(boson.Rapidity());
+  out.cs = angles;
+  return out;
+}
+
 } // namespace wrem
 
 #endif
