@@ -16,6 +16,7 @@
 #include <typeinfo>
 
 #include "defines.hpp"
+#include "muon_response_native.hpp"
 #include "utils.hpp"
 
 // from narf
@@ -1557,9 +1558,15 @@ class SplinesDifferentialWeightsHelper {
 public:
   using out_t = RVec<std::pair<double, double>>;
 
-  SplinesDifferentialWeightsHelper(const std::string &filename)
-      : helper_(std::make_shared<narf::tflite_helper>(
-            filename, "serving_default", ROOT::GetThreadPoolSize())) {}
+  SplinesDifferentialWeightsHelper(const std::string &filename) {
+    auto native = std::make_shared<NativeMuonResponseModel>();
+    if (native->load(filename)) {
+      native_ = std::move(native);
+    } else {
+      helper_ = std::make_shared<narf::tflite_helper>(
+          filename, "serving_default", ROOT::GetThreadPoolSize());
+    }
+  }
 
   out_t operator()(const RVec<float> &recPts, const RVec<float> &recEtas,
                    const RVec<int> &recCharges, const RVec<float> &genPts,
@@ -1585,34 +1592,46 @@ public:
       // compute qoprec/qopgen needed to compute the weights
       const double qopr = qoprec / qopgen;
 
-      // fill input tensors
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> genPt_tensor;
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> genEta_tensor;
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> genCharge_tensor;
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> qopr_tensor;
+      double dweightdmu = 0.0;
+      double dweightdsigmasq_raw = 0.0;
 
-      genPt_tensor(0) = genPt;
-      genEta_tensor(0) = genEta;
-      genCharge_tensor(0) = genCharge;
-      qopr_tensor(0) = qopr;
+      if (native_) {
+        auto const [dmu, dsig] =
+            native_->evaluate(genPt, genEta, genCharge, qopr);
+        dweightdmu = dmu;
+        dweightdsigmasq_raw = dsig;
+      } else {
+        // fill input tensors
+        Eigen::TensorFixedSize<double, Eigen::Sizes<>> genPt_tensor;
+        Eigen::TensorFixedSize<double, Eigen::Sizes<>> genEta_tensor;
+        Eigen::TensorFixedSize<double, Eigen::Sizes<>> genCharge_tensor;
+        Eigen::TensorFixedSize<double, Eigen::Sizes<>> qopr_tensor;
 
-      // define output tensors
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> dweightdmu_tensor;
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> dweightdsigmasq_tensor;
+        genPt_tensor(0) = genPt;
+        genEta_tensor(0) = genEta;
+        genCharge_tensor(0) = genCharge;
+        qopr_tensor(0) = qopr;
 
-      // build tuples of inputs and outputs (use std::tie so the tuples contain
-      // references to the tensors above)
-      auto const inputs =
-          std::tie(genPt_tensor, genEta_tensor, genCharge_tensor, qopr_tensor);
-      auto outputs = std::tie(dweightdmu_tensor, dweightdsigmasq_tensor);
+        // define output tensors
+        Eigen::TensorFixedSize<double, Eigen::Sizes<>> dweightdmu_tensor;
+        Eigen::TensorFixedSize<double, Eigen::Sizes<>> dweightdsigmasq_tensor;
 
-      // call the tensorflow lite model to fill the outputs
-      (*helper_)(inputs, outputs);
+        // build tuples of inputs and outputs (use std::tie so the tuples
+        // contain references to the tensors above)
+        auto const inputs = std::tie(genPt_tensor, genEta_tensor,
+                                     genCharge_tensor, qopr_tensor);
+        auto outputs = std::tie(dweightdmu_tensor, dweightdsigmasq_tensor);
+
+        // call the tensorflow lite model to fill the outputs
+        (*helper_)(inputs, outputs);
+
+        dweightdmu = dweightdmu_tensor(0);
+        dweightdsigmasq_raw = dweightdsigmasq_tensor(0);
+      }
 
       // get the output values
-      const double dweightdscale = dweightdmu_tensor(0) / qopgen;
-      const double dweightdsigmasq =
-          dweightdsigmasq_tensor(0) / qopgen / qopgen;
+      const double dweightdscale = dweightdmu / qopgen;
+      const double dweightdsigmasq = dweightdsigmasq_raw / qopgen / qopgen;
 
       res.emplace_back(dweightdscale, dweightdsigmasq);
     }
@@ -1620,6 +1639,7 @@ public:
   }
 
 private:
+  std::shared_ptr<NativeMuonResponseModel> native_;
   std::shared_ptr<narf::tflite_helper> helper_;
 };
 

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "defines.hpp"
+#include "recoil_native.hpp"
 #include "utils.hpp"
 
 // from narf
@@ -147,33 +148,50 @@ public:
 
   RecoilCalibrationHelper(const std::string &filename,
                           const std::string &func_name, bool do_unc_)
-      : helper_(std::make_shared<narf::tflite_helper>(
-            filename, func_name, ROOT::GetThreadPoolSize())),
-        helper_no_unc_(std::make_shared<narf::tflite_helper>(
-            filename, func_name + "_no_unc", ROOT::GetThreadPoolSize())) {
-    do_unc = do_unc_;
+      : do_unc(do_unc_) {
+    auto native = std::make_shared<NativeRecoilTransform>();
+    if (native->load(filename, func_name) && native->nstat() == N_UNC) {
+      native_ = std::move(native);
+    } else {
+      helper_ = std::make_shared<narf::tflite_helper>(
+          filename, func_name, ROOT::GetThreadPoolSize());
+      helper_no_unc_ = std::make_shared<narf::tflite_helper>(
+          filename, func_name + "_no_unc", ROOT::GetThreadPoolSize());
+    }
   }
 
   out_t operator()(const double &pt, const double &ut_para,
                    const double &ut_perp) {
 
-    Eigen::TensorFixedSize<double, Eigen::Sizes<>> pt_tensor;
-    Eigen::TensorFixedSize<double, Eigen::Sizes<>> ut_para_tensor;
-    Eigen::TensorFixedSize<double, Eigen::Sizes<>> ut_perp_tensor;
-    pt_tensor(0) = pt;
-    ut_para_tensor(0) = ut_para;
-    ut_perp_tensor(0) = ut_perp;
-
     out_t ret;
-    auto const inputs = std::tie(pt_tensor, ut_para_tensor, ut_perp_tensor);
-    if (do_unc) {
-      auto outputs =
-          std::tie(ret.ut_para_corr, ret.ut_perp_corr, ret.unc_weights);
-      (*helper_)(inputs, outputs);
+    if (native_) {
+      if (do_unc) {
+        native_->evaluate_with_unc(pt, ut_para, ut_perp, ret.ut_para_corr(0),
+                                   ret.ut_perp_corr(0),
+                                   ret.unc_weights.data());
+      } else {
+        native_->evaluate_no_unc(pt, ut_para, ut_perp, ret.ut_para_corr(0),
+                                 ret.ut_perp_corr(0));
+        ret.unc_weights.setConstant(1.);
+      }
     } else {
-      auto outputs = std::tie(ret.ut_para_corr, ret.ut_perp_corr);
-      (*helper_no_unc_)(inputs, outputs);
-      ret.unc_weights.setConstant(1.);
+      Eigen::TensorFixedSize<double, Eigen::Sizes<>> pt_tensor;
+      Eigen::TensorFixedSize<double, Eigen::Sizes<>> ut_para_tensor;
+      Eigen::TensorFixedSize<double, Eigen::Sizes<>> ut_perp_tensor;
+      pt_tensor(0) = pt;
+      ut_para_tensor(0) = ut_para;
+      ut_perp_tensor(0) = ut_perp;
+
+      auto const inputs = std::tie(pt_tensor, ut_para_tensor, ut_perp_tensor);
+      if (do_unc) {
+        auto outputs =
+            std::tie(ret.ut_para_corr, ret.ut_perp_corr, ret.unc_weights);
+        (*helper_)(inputs, outputs);
+      } else {
+        auto outputs = std::tie(ret.ut_para_corr, ret.ut_perp_corr);
+        (*helper_no_unc_)(inputs, outputs);
+        ret.unc_weights.setConstant(1.);
+      }
     }
 
     ret.unc_weights = wrem::clip_tensor(ret.unc_weights, 10.);
@@ -194,6 +212,13 @@ public:
   out_t corrected(const double &pt, const double &ut_para,
                   const double &ut_perp) {
 
+    out_t ret;
+    if (native_) {
+      native_->evaluate_no_unc(pt, ut_para, ut_perp, ret.ut_para_corr(0),
+                               ret.ut_perp_corr(0));
+      ret.unc_weights.setConstant(1.);
+      return ret;
+    }
     Eigen::TensorFixedSize<double, Eigen::Sizes<>> pt_tensor;
     Eigen::TensorFixedSize<double, Eigen::Sizes<>> ut_para_tensor;
     Eigen::TensorFixedSize<double, Eigen::Sizes<>> ut_perp_tensor;
@@ -201,7 +226,6 @@ public:
     ut_para_tensor(0) = ut_para;
     ut_perp_tensor(0) = ut_perp;
 
-    out_t ret;
     auto const inputs = std::tie(pt_tensor, ut_para_tensor, ut_perp_tensor);
     auto outputs = std::tie(ret.ut_para_corr, ret.ut_perp_corr);
     (*helper_no_unc_)(inputs, outputs);
@@ -210,6 +234,7 @@ public:
   }
 
 private:
+  std::shared_ptr<NativeRecoilTransform> native_;
   std::shared_ptr<narf::tflite_helper> helper_;
   std::shared_ptr<narf::tflite_helper> helper_no_unc_;
   bool do_unc;
@@ -246,12 +271,21 @@ class RecoilCalibrationUncertaintyHelper {
 
 public:
   RecoilCalibrationUncertaintyHelper(const std::string &filename,
-                                     const std::string &func_name)
-      : helper_(std::make_shared<narf::tflite_helper>(
-            filename, func_name, ROOT::GetThreadPoolSize())) {}
+                                     const std::string &func_name) {
+    auto native = std::make_shared<NativeRecoilPdf>();
+    if (native->load(filename, func_name)) {
+      native_ = std::move(native);
+    } else {
+      helper_ = std::make_shared<narf::tflite_helper>(
+          filename, func_name, ROOT::GetThreadPoolSize());
+    }
+  }
 
   double operator()(const double &pt, const double &ut) {
-
+    if (native_) {
+      double val = native_->evaluate(pt, ut);
+      return std::clamp(val, -10., 10.);
+    }
     Eigen::TensorFixedSize<double, Eigen::Sizes<>> pt_tensor;
     Eigen::TensorFixedSize<double, Eigen::Sizes<>> ut_tensor;
     pt_tensor(0) = pt;
@@ -266,6 +300,7 @@ public:
   }
 
 private:
+  std::shared_ptr<NativeRecoilPdf> native_;
   std::shared_ptr<narf::tflite_helper> helper_;
 };
 
@@ -275,12 +310,21 @@ class RecoilCalibrationSystematicHelper {
 
 public:
   RecoilCalibrationSystematicHelper(const std::string &filename,
-                                    const std::string &func_name)
-      : helper_(std::make_shared<narf::tflite_helper>(
-            filename, func_name, ROOT::GetThreadPoolSize())) {}
+                                    const std::string &func_name) {
+    auto native = std::make_shared<NativeRecoilSystematic>();
+    if (native->load(filename, func_name)) {
+      native_ = std::move(native);
+    } else {
+      helper_ = std::make_shared<narf::tflite_helper>(
+          filename, func_name, ROOT::GetThreadPoolSize());
+    }
+  }
 
   double operator()(const double &pt, const double &ut, const double &ut_corr) {
-
+    if (native_) {
+      double val = native_->evaluate(pt, ut, ut_corr);
+      return std::clamp(val, -10., 10.);
+    }
     Eigen::TensorFixedSize<double, Eigen::Sizes<>> pt_tensor;
     Eigen::TensorFixedSize<double, Eigen::Sizes<>> ut_tensor;
     Eigen::TensorFixedSize<double, Eigen::Sizes<>> ut_corr_tensor;
@@ -297,6 +341,7 @@ public:
   }
 
 private:
+  std::shared_ptr<NativeRecoilSystematic> native_;
   std::shared_ptr<narf::tflite_helper> helper_;
 };
 
