@@ -938,6 +938,8 @@ struct SubgraphView {
     if (sh_q.size() != 2 || sh_q[0] != 1 || sh_q[1] < 4)
       return false;
     const size_t nq = static_cast<size_t>(sh_q[1] - 1);
+    if (nq < 3 || nq > RecoilFit1D::QuantileState::kMaxQ)
+      return false;
 
     int cumsum_oi = producer[cumsum_out_t];
     if (cumsum_oi < 0)
@@ -1094,7 +1096,8 @@ struct SubgraphView {
       }
     }
 
-    if (knots_qt.empty() || parms_flat.size() != nq * nk) {
+    if (knots_qt.empty() || nk < 3 || nk > RecoilFit1D::QuantileState::kMaxK ||
+        parms_flat.size() != nq * nk) {
       return false;
     }
 
@@ -1287,6 +1290,85 @@ struct SubgraphView {
       }
     }
     return got_min && got_max;
+  }
+
+  // Match the explicit two-step clamp chain used by recoil pdf_* signatures:
+  //   t_mid = SelectV2(Greater(in_ut, ut_max), ut_max, in_ut)
+  //   t_out = SelectV2(Less(t_mid, ut_min), ut_min, t_mid)
+  // (or Less first, then Greater). Rejects signatures that do not explicitly
+  // clamp in_ut so NativeRecoilPdf::evaluate only clamps when the TF graph does.
+  bool extract_ut_clamp_bounds(int in_ut, double &ut_min,
+                               double &ut_max) const {
+    auto match_clamp_step = [&](int t_in, bool &is_upper, double &bound,
+                                int &t_out) -> bool {
+      for (int coi : consumers[t_in]) {
+        if (op_name(coi) != "FlexSelectV2")
+          continue;
+        const auto *sel = sg->operators()->Get(coi);
+        if (!sel || !sel->inputs() || sel->inputs()->size() != 3 ||
+            !sel->outputs() || sel->outputs()->size() < 1)
+          continue;
+        if (sel->inputs()->Get(2) != t_in)
+          continue;
+        double sel_val = 0.0;
+        if (!get_const_scalar(sel->inputs()->Get(1), sel_val))
+          continue;
+        const int cond_t = sel->inputs()->Get(0);
+        const int cmp_oi = (cond_t >= 0 && cond_t < static_cast<int>(producer.size()))
+                               ? producer[cond_t]
+                               : -1;
+        if (cmp_oi < 0)
+          continue;
+        const std::string cname = op_name(cmp_oi);
+        const auto *cmp = sg->operators()->Get(cmp_oi);
+        if (!cmp || !cmp->inputs() || cmp->inputs()->size() != 2)
+          continue;
+        double cmp_val = 0.0;
+        bool upper = false;
+        bool matched = false;
+        if (cname == "FlexGreater" || cname == "FlexGreaterEqual") {
+          if (cmp->inputs()->Get(0) == t_in &&
+              get_const_scalar(cmp->inputs()->Get(1), cmp_val)) {
+            upper = true;
+            matched = true;
+          } else if (cmp->inputs()->Get(1) == t_in &&
+                     get_const_scalar(cmp->inputs()->Get(0), cmp_val)) {
+            upper = false;
+            matched = true;
+          }
+        } else if (cname == "FlexLess" || cname == "FlexLessEqual") {
+          if (cmp->inputs()->Get(0) == t_in &&
+              get_const_scalar(cmp->inputs()->Get(1), cmp_val)) {
+            upper = false;
+            matched = true;
+          } else if (cmp->inputs()->Get(1) == t_in &&
+                     get_const_scalar(cmp->inputs()->Get(0), cmp_val)) {
+            upper = true;
+            matched = true;
+          }
+        }
+        if (matched && cmp_val == sel_val) {
+          is_upper = upper;
+          bound = sel_val;
+          t_out = sel->outputs()->Get(0);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    bool u1 = false, u2 = false;
+    double b1 = 0.0, b2 = 0.0;
+    int t_mid = -1, t_final = -1;
+    if (!match_clamp_step(in_ut, u1, b1, t_mid))
+      return false;
+    if (!match_clamp_step(t_mid, u2, b2, t_final))
+      return false;
+    if (u1 == u2)
+      return false;
+    ut_max = u1 ? b1 : b2;
+    ut_min = u1 ? b2 : b1;
+    return ut_min < ut_max;
   }
 };
 
@@ -1797,7 +1879,9 @@ public:
 
     if (!sg.extract_pt_max(in_pt, pt_max_))
       return false;
-    if (!sg.extract_ut_bounds(in_ut, ut_min_, ut_max_))
+    // Verify the signature's explicit two-step SelectV2 clamp on in_ut so
+    // evaluate() only clamps when the exported TF graph clamps ut before pdf().
+    if (!sg.extract_ut_clamp_bounds(in_ut, ut_min_, ut_max_))
       return false;
 
     int cs_t = -1;
