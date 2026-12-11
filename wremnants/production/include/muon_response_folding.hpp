@@ -16,6 +16,20 @@
 // instead of a weight for the reconstructed-pT bin the muon landed in, every
 // selected muon contributes to every reconstructed-pT bin its expected change,
 // computed from the response density of its generated kinematics.
+//
+// For a muon of generated momentum p_gen, the response at reconstructed
+// transverse momentum x is q(x) = p_gen / (x cosh eta_reco); the bin edges
+// e_0 < ... < e_N of the reconstructed-pT axis map to q_j = q(e_j), which
+// decrease with j. FoldedResponseEdgesHelper evaluates the response model of
+// the muon (generated pt, eta bin of the generated eta, charge, class mixture,
+// as QuantileSplineDifferentialWeightsHelper) once at all edges; the helpers
+// of the folded nominal and of the variation families use these values.
+//
+// Each muon enters with scale = weight / max(P_window, pwindow_floor), with
+// P_window = F(q_0) - F(q_N) the probability of its reconstructed pT to fall
+// inside the axis range (inverse-probability weight: muons are only selected
+// inside the range; scale = weight with ipw = false). All other
+// reconstructed quantities are taken at their realised values.
 
 namespace wrem {
 
@@ -45,132 +59,207 @@ inline bool folding_contributes(const QuantileSplineResponse &response,
          response.modelled(response.eta_bin(genEta), genCharge > 0 ? 1 : 0);
 }
 
-// folding_contributes as a column functor, sharing the model
-class FoldedQuantileSplineSelection {
-public:
-  explicit FoldedQuantileSplineSelection(
-      std::shared_ptr<const QuantileSplineResponse> response)
-      : response_(std::move(response)) {}
-
-  bool operator()(const float recEta, const int recCharge, const bool matched,
-                  const float genPt, const float genEta,
-                  const int genCharge) const {
-    return folding_contributes(*response_, recEta, recCharge, matched, genPt,
-                               genEta, genCharge);
-  }
-
-private:
-  std::shared_ptr<const QuantileSplineResponse> response_;
+// the response of one muon at the edges of the reconstructed-pT axis
+template <std::size_t NPt> struct FoldedResponseEdges {
+  bool contributes = false;
+  double scale = 0.;  // weight / max(P_window, floor)
+  float recEta = 0.f; // reconstructed eta and charge
+  int recCharge = 0;
+  double qopgen = 0.; // generated charge / p
+  std::array<double, NPt + 1> q{};
+  std::array<double, NPt + 1> F{};
+  std::array<double, NPt + 1> f{};
+  std::array<double, NPt + 1> fp{};
 };
 
-// Folded resolution variation templates from the quantile-spline response.
-//
-// For a muon of generated momentum p_gen, the response at reconstructed
-// transverse momentum x is q(x) = p_gen / (x cosh eta_reco); the bin edges
-// e_0 < ... < e_N of the reconstructed-pT axis map to q_j = q(e_j). Smearing
-// q with the variance D(q) = delta_k(pT(q)) q^2 (delta_k = sigma^2_var,k -
-// sigma^2_nom of the relative curvature, from sigmasq_variation of the
-// resolution helper) changes the density by 1/2 (D f)'', so the probability
-// of bin b changes by
-//   dP(b, k) = E(b, k) - E(b + 1, k),   E(j, k) = 1/2 [D' f + D f'](q_j),
-// with D' = q (2 delta - pT delta') at pT = e_j. This is the integral of
-// f (w - 1) over the bin, w the exact first-order point weight of
-// SmearingUncertaintyHelperParametrized. The model (generated pt, eta bin of
-// the generated eta, charge, class mixture) is that of
-// QuantileSplineDifferentialWeightsHelper.
-//
-// With ipw = true the contribution is divided by the probability of the
-// reconstructed pT to fall inside the axis range, P_window = F(q_0) - F(q_N),
-// floored at pwindow_floor: muons are only selected inside the range, so each
-// selected muon stands for 1 / P_window muons of the same generated
-// kinematics. All other reconstructed quantities are taken at their realised
-// values.
-//
-// The output is (pT bin, component): components k < NVar are
-// weight * dP(b, k) [/ P_window], component NVar is the folded nominal
-// weight * P_b [/ P_window], P_b = F(q_b) - F(q_{b+1}). Muons for which
-// folding_contributes is false get zeros.
-template <std::size_t NPt, std::size_t NVar, typename RESOLUTION>
-class FoldedQuantileSplineResolutionHelper {
+template <std::size_t NPt> class FoldedResponseEdgesHelper {
 public:
-  using out_tensor_t =
-      Eigen::TensorFixedSize<double, Eigen::Sizes<NPt, NVar + 1>>;
+  using out_t = FoldedResponseEdges<NPt>;
 
-  FoldedQuantileSplineResolutionHelper(
+  FoldedResponseEdgesHelper(
       const QuantileSplineDifferentialWeightsHelper &response,
-      const RESOLUTION &resolution, const std::vector<double> &pt_edges,
-      const bool ipw, const double pwindow_floor)
-      : response_(response.response_ptr()),
-        resolution_(std::make_shared<const RESOLUTION>(resolution)),
-        pt_edges_(pt_edges), ipw_(ipw), pwindow_floor_(pwindow_floor) {
+      const std::vector<double> &pt_edges, const bool ipw,
+      const double pwindow_floor)
+      : response_(response.response_ptr()), pt_edges_(pt_edges), ipw_(ipw),
+        pwindow_floor_(pwindow_floor) {
     if (pt_edges_.size() != NPt + 1 ||
         !std::is_sorted(pt_edges_.begin(), pt_edges_.end()) ||
         !(pt_edges_.front() > 0.)) {
       throw std::runtime_error(
-          "FoldedQuantileSplineResolutionHelper: inconsistent pt edges");
+          "FoldedResponseEdgesHelper: inconsistent pt edges");
     }
   }
 
-  out_tensor_t operator()(const float recEta, const int recCharge,
-                          const bool matched, const float genPt,
-                          const float genEta, const int genCharge,
-                          const double weight) const {
-    out_tensor_t res;
-    res.setZero();
+  out_t operator()(const float recEta, const int recCharge, const bool matched,
+                   const float genPt, const float genEta, const int genCharge,
+                   const double weight) const {
+    out_t res;
     if (!folding_contributes(*response_, recEta, recCharge, matched, genPt,
                              genEta, genCharge)) {
       return res;
     }
+    res.contributes = true;
+    res.recEta = recEta;
+    res.recCharge = recCharge;
     auto model = response_->muon(genPt, response_->eta_bin(genEta),
                                  genCharge > 0 ? 1 : 0);
     const double pgen = double(genPt) * std::cosh(double(genEta));
+    res.qopgen = genCharge / pgen;
     const double coshreco = std::cosh(double(recEta));
-
-    // E(j, k); q decreases along the edges
-    std::array<std::array<double, NVar>, NPt + 1> edge;
-    std::array<double, NPt + 1> cdf;
     for (std::size_t j = 0; j <= NPt; ++j) {
-      const double pt = pt_edges_[j];
-      const double q = pgen / (pt * coshreco);
+      const double q = pgen / (pt_edges_[j] * coshreco);
       const auto v = model(q);
-      cdf[j] = v.F;
-      if (v.f == 0. && v.fp == 0.) {
-        edge[j].fill(0.);
-        continue;
-      }
-      const auto delta = resolution_->sigmasq_variation(pt, recEta);
-      for (std::size_t k = 0; k < NVar; ++k) {
-        const double d = delta[0](k);
-        const double D = d * q * q;
-        const double Dp = q * (2. * d - pt * delta[1](k));
-        edge[j][k] = 0.5 * (Dp * v.f + D * v.fp);
-      }
+      res.q[j] = q;
+      res.F[j] = v.F;
+      res.f[j] = v.f;
+      res.fp[j] = v.fp;
     }
-
-    double scale = weight;
+    res.scale = weight;
     if (ipw_) {
-      scale /= std::max(cdf[0] - cdf[NPt], pwindow_floor_);
-    }
-    for (std::size_t b = 0; b < NPt; ++b) {
-      for (std::size_t k = 0; k < NVar; ++k) {
-        res(b, k) = scale * (edge[b][k] - edge[b + 1][k]);
-      }
-      res(b, NVar) = scale * (cdf[b] - cdf[b + 1]);
+      res.scale /= std::max(res.F[0] - res.F[NPt], pwindow_floor_);
     }
     return res;
   }
 
-  // the muons that contribute, as a column functor
-  FoldedQuantileSplineSelection selection() const {
-    return FoldedQuantileSplineSelection(response_);
-  }
+  const std::vector<double> &pt_edges() const { return pt_edges_; }
 
 private:
   std::shared_ptr<const QuantileSplineResponse> response_;
-  std::shared_ptr<const RESOLUTION> resolution_;
   std::vector<double> pt_edges_;
   bool ipw_;
   double pwindow_floor_;
+};
+
+// the contribution flag of a muon, for its realised yield
+template <std::size_t NPt>
+bool folded_contributes(const FoldedResponseEdges<NPt> &edges) {
+  return edges.contributes;
+}
+
+// folded nominal: scale * P_b, P_b = F(q_b) - F(q_{b+1})
+template <std::size_t NPt> class FoldedNominalHelper {
+public:
+  using out_tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<NPt>>;
+
+  out_tensor_t operator()(const FoldedResponseEdges<NPt> &edges) const {
+    out_tensor_t res;
+    for (std::size_t b = 0; b < NPt; ++b) {
+      res(b) = edges.scale * (edges.F[b] - edges.F[b + 1]);
+    }
+    return res;
+  }
+};
+
+// Folded resolution variations. Smearing q with the variance
+// D(q) = delta_k(pT(q)) q^2 (delta_k = sigma^2_var,k - sigma^2_nom of the
+// relative curvature, from sigmasq_variation of the resolution helper) changes
+// the density by 1/2 (D f)'', so the probability of bin b changes by
+//   dP(b, k) = E(b, k) - E(b + 1, k),   E(j, k) = 1/2 [D' f + D f'](q_j),
+// with D' = q (2 delta - pT delta') at pT = e_j: the integral of f (w - 1)
+// over the bin, w the exact first-order point weight of
+// SmearingUncertaintyHelperParametrized. Output (pT bin, variation):
+// scale * dP(b, k).
+template <std::size_t NPt, std::size_t NVar, typename RESOLUTION>
+class FoldedResolutionHelper {
+public:
+  using out_tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<NPt, NVar>>;
+
+  FoldedResolutionHelper(const RESOLUTION &resolution,
+                         const std::vector<double> &pt_edges)
+      : resolution_(std::make_shared<const RESOLUTION>(resolution)),
+        pt_edges_(pt_edges) {
+    if (pt_edges_.size() != NPt + 1) {
+      throw std::runtime_error("FoldedResolutionHelper: inconsistent pt edges");
+    }
+  }
+
+  out_tensor_t operator()(const FoldedResponseEdges<NPt> &edges) const {
+    out_tensor_t res;
+    res.setZero();
+    if (!edges.contributes) {
+      return res;
+    }
+    std::array<std::array<double, NVar>, NPt + 1> E;
+    for (std::size_t j = 0; j <= NPt; ++j) {
+      const double f = edges.f[j];
+      const double fp = edges.fp[j];
+      if (f == 0. && fp == 0.) {
+        E[j].fill(0.);
+        continue;
+      }
+      const double pt = pt_edges_[j];
+      const double q = edges.q[j];
+      const auto delta = resolution_->sigmasq_variation(pt, edges.recEta);
+      for (std::size_t k = 0; k < NVar; ++k) {
+        const double d = delta[0](k);
+        const double D = d * q * q;
+        const double Dp = q * (2. * d - pt * delta[1](k));
+        E[j][k] = 0.5 * (Dp * f + D * fp);
+      }
+    }
+    for (std::size_t b = 0; b < NPt; ++b) {
+      for (std::size_t k = 0; k < NVar; ++k) {
+        res(b, k) = edges.scale * (E[b][k] - E[b + 1][k]);
+      }
+    }
+    return res;
+  }
+
+private:
+  std::shared_ptr<const RESOLUTION> resolution_;
+  std::vector<double> pt_edges_;
+};
+
+// Folded scale variations of a J/psi-style scale helper
+// (JpsiCorrectionsUncHelperSplines). Shifting the reconstructed curvature by
+// delta_qop, i.e. q by dq = delta_qop / qop_gen, changes the density by
+// -(dq f)', so the probability of bin b changes by
+//   dP(b, k) = (dq_k f)(q_{b+1}) - (dq_k f)(q_b),
+// with dq_k at edge j from qop_shifts of the scale helper for a muon
+// reconstructed at pT = e_j: the integral of f (w - 1) over the bin, w the
+// first-order point weight of the scale helper including its Jacobian term.
+// Output (pT bin, variation) of the up direction, scale * dP(b, k); the down
+// direction is its mirror image.
+template <std::size_t NPt, typename SCALE> class FoldedScaleHelper {
+public:
+  static constexpr std::size_t nUnc = SCALE::nUnc;
+  using out_tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<NPt, nUnc>>;
+
+  FoldedScaleHelper(const SCALE &scale, const std::vector<double> &pt_edges)
+      : scale_(std::make_shared<const SCALE>(scale)),
+        pt_edges_(pt_edges.begin(), pt_edges.end()) {
+    if (pt_edges_.size() != NPt + 1) {
+      throw std::runtime_error("FoldedScaleHelper: inconsistent pt edges");
+    }
+  }
+
+  out_tensor_t operator()(const FoldedResponseEdges<NPt> &edges) const {
+    out_tensor_t res;
+    res.setZero();
+    if (!edges.contributes) {
+      return res;
+    }
+    // delta_qop at the edges, then (dq f)
+    std::array<double, (NPt + 1) * nUnc> G;
+    scale_->qop_shifts(pt_edges_.data(), NPt + 1, edges.recEta, edges.recCharge,
+                       G.data(), nullptr);
+    for (std::size_t j = 0; j <= NPt; ++j) {
+      const double c = edges.f[j] / edges.qopgen;
+      for (std::size_t k = 0; k < nUnc; ++k) {
+        G[j * nUnc + k] *= c;
+      }
+    }
+    for (std::size_t b = 0; b < NPt; ++b) {
+      for (std::size_t k = 0; k < nUnc; ++k) {
+        res(b, k) = edges.scale * (G[(b + 1) * nUnc + k] - G[b * nUnc + k]);
+      }
+    }
+    return res;
+  }
+
+private:
+  std::shared_ptr<const SCALE> scale_;
+  std::vector<float> pt_edges_;
 };
 
 } // namespace wrem

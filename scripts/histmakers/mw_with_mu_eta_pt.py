@@ -59,20 +59,21 @@ parser.add_argument(
     help="Save yields vs eta-pt-ut-passMT-passIso-passTrigger to derive 3D efficiencies for MC isolation and trigger (can run also with --onlyMainHistograms)",
 )
 parser.add_argument(
-    "--muonResolutionFolded",
+    "--muonResponseFolded",
     action="store_true",
-    help="In addition to the resolution variations from point weights, book the folded "
-    "resolution templates nominal_muonResolutionSyst_folded from the quantile-spline response "
-    "model: every selected muon contributes to every reconstructed-pT bin the expected change "
-    "of its bin probability, with inverse-probability weighting for the pT range (needs "
-    "'--muonScaleVariation smearingWeightsSplines' and '--muonResponseSplines quantile')",
+    help="In addition to the muon resolution and scale variations from point weights, book "
+    "their folded templates (point-weight histogram names with '_responseWeights' replaced "
+    "by '_folded') from the quantile-spline response model: the expected weight of a muon "
+    "reconstructed in a bin, from the folded change of the bin probabilities of the selected "
+    "muons, applied to the realised muons (needs '--muonScaleVariation smearingWeightsSplines' "
+    "and '--muonResponseSplines quantile')",
 )
 parser.add_argument(
-    "--muonResolutionFoldedPWindowFloor",
+    "--muonResponseFoldedPWindowFloor",
     type=float,
     default=0.05,
     help="Floor of the probability to fall inside the pT range in the inverse-probability "
-    "weight of the folded resolution templates; 0 or a negative value disables the weighting",
+    "weight of the folded templates; 0 or a negative value disables the weighting",
 )
 parser.add_argument(
     "--onlyTheorySyst",
@@ -210,13 +211,13 @@ if args.useRefinedVeto and args.useGlobalOrTrackerVeto:
 if args.dxybsVeto > 0 and args.dxybsVeto < args.dxybs:
     raise ValueError("When using together '--dxybsVeto X --dxybs Y' it must be X > Y.")
 
-if args.muonResolutionFolded and (
+if args.muonResponseFolded and (
     args.muonScaleVariation != "smearingWeightsSplines"
     or args.muonResponseSplines != "quantile"
     or args.noSmearing
 ):
     raise ValueError(
-        "Option --muonResolutionFolded needs '--muonScaleVariation smearingWeightsSplines' "
+        "Option --muonResponseFolded needs '--muonScaleVariation smearingWeightsSplines' "
         "and '--muonResponseSplines quantile' (and the smearing, no --noSmearing)."
     )
 
@@ -698,15 +699,21 @@ bias_helper = (
     muon_calibration.make_muon_bias_helpers(args) if args.biasCalibration else None
 )
 
-folded_resolution_helper = (
-    muon_calibration.make_folded_resolution_helper(
+folded_response_helpers = (
+    muon_calibration.make_folded_response_helpers(
         diff_weights_helper,
-        smearing_uncertainty_helper,
         axis_pt,
-        ipw=args.muonResolutionFoldedPWindowFloor > 0,
-        pwindow_floor=max(args.muonResolutionFoldedPWindowFloor, 0.0),
+        resolution_helper=smearing_uncertainty_helper,
+        scale_helpers={
+            "nominal_muonScaleSyst_responseWeights": jpsi_crctn_data_unc_helper,
+            "nominal_muonScaleClosSyst_responseWeights": closure_unc_helper,
+            "nominal_muonScaleClosASyst_responseWeights": closure_unc_helper_A,
+            "nominal_muonScaleClosMSyst_responseWeights": closure_unc_helper_M,
+        },
+        ipw=args.muonResponseFoldedPWindowFloor > 0,
+        pwindow_floor=max(args.muonResponseFoldedPWindowFloor, 0.0),
     )
-    if args.muonResolutionFolded
+    if args.muonResponseFolded
     else None
 )
 
@@ -2637,13 +2644,13 @@ def build_graph(df, dataset):
                     reco_sel_GF,
                     storage_type=storage_type,
                 )
-                # folded resolution templates, from the same muons
-                df = muon_calibration.add_folded_resolution_uncertainty(
+                # folded resolution and scale templates, from the same muons
+                df = muon_calibration.add_folded_response_hists(
                     df,
                     axes,
                     cols,
                     results,
-                    folded_resolution_helper,
+                    folded_response_helpers,
                     reco_sel_GF,
                     storage_type=storage_type,
                 )
@@ -2755,8 +2762,10 @@ else:
 
 for loop_datasets in dataset_sets:
     resultdict = narf.build_and_run(loop_datasets, build_graph)
-    if folded_resolution_helper is not None:
-        muon_calibration.convert_folded_resolution_hists(resultdict)
+    if folded_response_helpers is not None:
+        muon_calibration.convert_folded_response_hists(
+            resultdict, folded_response_helpers
+        )
     if not args.onlyMainHistograms and args.muonScaleVariation == "smearingWeightsGaus":
         logger.debug("Apply smearingWeights")
         muon_calibration.transport_smearing_weights_to_reco(

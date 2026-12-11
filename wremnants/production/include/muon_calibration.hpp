@@ -1383,6 +1383,7 @@ public:
   static constexpr auto sizes = narf::tensor_traits<tensor_t>::sizes;
   static constexpr auto nUnc = sizes[sizes.size() - 1];
   using out_tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<nUnc, 2>>;
+  using shift_tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<nUnc>>;
 
   JpsiCorrectionsUncHelperSplines(T &&corrections)
       : correctionHist_(std::make_shared<const T>(std::move(corrections))) {}
@@ -1390,14 +1391,14 @@ public:
   // helper for bin lookup which implements the compile-time loop over axes
   template <typename... Xs, std::size_t... Idxs>
   const tensor_t &get_tensor_impl(std::index_sequence<Idxs...>,
-                                  const Xs &...xs) {
+                                  const Xs &...xs) const {
     return correctionHist_
         ->at(correctionHist_->template axis<Idxs>().index(xs)...)
         .data();
   }
 
   // variadic templated bin lookup
-  template <typename... Xs> const tensor_t &get_tensor(const Xs &...xs) {
+  template <typename... Xs> const tensor_t &get_tensor(const Xs &...xs) const {
     return get_tensor_impl(std::index_sequence_for<Xs...>{}, xs...);
   }
 
@@ -1429,23 +1430,15 @@ public:
       // outside the range of the response model) keep the weight 1
       const bool hasResponse =
           response_weights[i].first != 0. || response_weights[i].second != 0.;
-      const auto &params = get_tensor(recEta);
+      const auto shift = qop_shift(recPt, recEta, recCharge);
       out_tensor_t delta_qop;
       out_tensor_t jacobian;
 
       for (std::ptrdiff_t ivar = 0; ivar < nUnc; ++ivar) {
-        const double AUnc = params(0, ivar);
-        const double eUnc = params(1, ivar);
-        const double MUnc = params(2, ivar);
-        double recoQopUnc =
-            calculateQopUnc(recPt, recEta, recCharge, AUnc, eUnc, MUnc);
-        const double recoQopUncDerivative =
-            calculateQopUncDerivative(recPt, AUnc, eUnc);
         for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
           const double dir = idownup == 0 ? -1. : 1.;
-          delta_qop(ivar, idownup) = recoQopUnc * dir;
-          jacobian(ivar, idownup) =
-              hasResponse ? recoQopUncDerivative * dir : 0.;
+          delta_qop(ivar, idownup) = shift.first(ivar) * dir;
+          jacobian(ivar, idownup) = hasResponse ? shift.second(ivar) * dir : 0.;
         }
       }
 
@@ -1459,6 +1452,43 @@ public:
       alt_weights_all *= alt_weights_clamped;
     }
     return alt_weights_all;
+  }
+
+  // curvature shift delta_qop of the up variations for a muon reconstructed
+  // at (pt, eta, charge), and its derivative with respect to qop at fixed eta
+  // and charge (the Jacobian term); the down variations are their negatives
+  std::pair<shift_tensor_t, shift_tensor_t>
+  qop_shift(const float recPt, const float recEta, const int recCharge) const {
+    std::pair<shift_tensor_t, shift_tensor_t> res;
+    qop_shifts(&recPt, 1, recEta, recCharge, res.first.data(),
+               res.second.data());
+    return res;
+  }
+
+  // qop_shift at npt transverse momenta of the same eta and charge:
+  // shift[i * nUnc + ivar] and, if not null, derivative[i * nUnc + ivar]; the
+  // same arithmetic as calculateQopUnc and calculateQopUncDerivative, with
+  // the eta-dependent factors evaluated once
+  void qop_shifts(const float *recPts, const std::size_t npt,
+                  const float recEta, const int recCharge, double *shift,
+                  double *derivative) const {
+    const auto &params = get_tensor(recEta);
+    const double sintheta = std::sin(calculateTheta(recEta));
+    for (std::size_t i = 0; i < npt; ++i) {
+      const float pt = recPts[i];
+      const float k = 1 / pt;
+      for (std::ptrdiff_t ivar = 0; ivar < nUnc; ++ivar) {
+        const double AUnc = params(0, ivar);
+        const double eUnc = params(1, ivar);
+        const double MUnc = params(2, ivar);
+        const double kUnc = (AUnc - eUnc * k) * k + recCharge * MUnc;
+        shift[i * nUnc + ivar] = recCharge * sintheta * kUnc;
+        if (derivative != nullptr) {
+          derivative[i * nUnc + ivar] =
+              calculateQopUncDerivative(pt, AUnc, eUnc);
+        }
+      }
+    }
   }
 
 private:
