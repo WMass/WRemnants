@@ -547,6 +547,22 @@ def common_parser(analysis_label=""):
             help="Include (very small) statistical uncertainties for pixel multiplicity variation",
         )
         parser.add_argument(
+            "--pixelMultiplicityWeights",
+            type=str,
+            default="response",
+            choices=["response", "flag", "both"],
+            help="""Per-muon weights of the pixel multiplicity correction and its variations.
+            'flag': by the pixel-hit flag of the muon (two values; the variation templates
+            are dominated by the binomial noise of the few muons without a valid pixel hit).
+            'response': the expectation of that weight given the generated kinematics and
+            the reco/gen curvature ratio of the muon, from the probability of no valid pixel
+            hit of the quantile-spline response model; muons without a generated match,
+            with a charge flip or outside the model keep their flag weight.
+            'both': 'response', and the variations with the 'flag' weights in addition, as
+            nominal_pixelMultiplicity{Syst,Stat}Flag (setupRabbit: '--pixelMultiplicityWeights
+            flag'). With --requirePixelHits the flag weights are used.""",
+        )
+        parser.add_argument(
             "--cvhBadModules",
             choices=["veto", "sf", "none"],
             default="sf",

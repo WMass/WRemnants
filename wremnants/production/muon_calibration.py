@@ -2130,10 +2130,56 @@ def define_passthrough_corrections_jpsi_calibration_ntuples(df):
     return df
 
 
+PIXEL_MULTIPLICITY_WEIGHTS = ["response", "flag", "both"]
+
+
 def make_pixel_multiplicity_helpers(
     filename=f"{common.data_dir}/calibration/pixelcorr.pkl.lz4",
     reverse_variations=False,
+    weights="flag",
+    response_filename=common.calib_filepaths["quantile_splines_file"],
+    require_pixel_hits=False,
 ):
+    """Helpers of the pixel multiplicity correction (nominal weight, systematic and
+    statistical variations). Per trigger category, eta and charge, p0 is the fraction of
+    muons without a valid pixel hit in data and simulation, and the weights are
+    w0 = p0_data / p0_MC without a valid pixel hit and w1 = (1 - p0_data) / (1 - p0_MC)
+    with one. The systematic variations apply the weights per eta bin and in all bins
+    (their inverse with reverse_variations, to undo the nominal weight when it is
+    applied); the statistical ones vary p0 by its uncertainty, relative to the nominal
+    weight.
+
+    weights: how a muon gets its weight.
+      - "flag": w0 or w1 by its own pixel-hit flag. The few percent of muons without a
+        valid pixel hit carry a weight far from one, and the binomial fluctuation of
+        their number dominates the variation templates.
+      - "response": the expectation of that weight given the generated kinematics and
+        the response q = (q/p)_reco / (q/p)_gen of the muon, w = (1 - f0) w1 + f0 w0,
+        with the probability f0 of no valid pixel hit from the quantile-spline response
+        model (response_filename, see QuantileSplineResponse::prob_nopix). Muons without
+        a generated match, with a charge flip or without a probability keep their flag
+        weight. The reversed systematic variations are the inverse of the varied
+        response-based weight, the statistical ones its ratio to the nominal one, so that
+        they undo / replace the response-based nominal weight as the flag ones do theirs.
+      - "both": "response", and the variations with the "flag" weights in addition, as
+        the attribute `flag_helper` of the variation helpers (booked as
+        nominal_pixelMultiplicity{Syst,Stat}Flag by add_pixel_multiplicity_uncertainty).
+    With require_pixel_hits all selected muons have pixel hits: the flag weights are used
+    in place of the response-based ones.
+
+    The helpers carry `response` (bool) and the response-based ones `prob_helper`, the
+    helper of the probabilities f0 they take as input (define_pixel_multiplicity_cols,
+    define_pixel_multiplicity_cols_dimuon).
+    """
+    if weights not in PIXEL_MULTIPLICITY_WEIGHTS:
+        raise ValueError(f"Unknown pixel multiplicity weights '{weights}'")
+    response = weights in ["response", "both"]
+    if response and require_pixel_hits:
+        logger.info(
+            "All selected muons have pixel hits: pixel multiplicity weights by the pixel-hit flag"
+        )
+        response = False
+
     with lz4.frame.open(filename, "rb") as fin:
         res = pickle.load(fin)
 
@@ -2271,6 +2317,9 @@ def make_pixel_multiplicity_helpers(
         (1 - p0mvar) == 0.0, 1.0, (1.0 - p0dvar) / (1.0 - p0mvar)
     )
 
+    # absolute weights of the statistical variations, for the response-based helper
+    hvarstat_abs = hvarstat.copy()
+
     hvarstat.values(flow=True)[...] *= 1.0 / hnom.values(flow=True)[..., None]
 
     neta = axis_eta.size
@@ -2296,36 +2345,188 @@ def make_pixel_multiplicity_helpers(
     if ivar != nvar:
         raise ValueError("Incorrect number of variations")
 
+    # weights of the systematic variations, for the response-based helper
+    hvar_abs = hvar.copy()
+
     if reverse_variations:
         hvar.values(flow=True)[...] = 1.0 / hvar.values(flow=True)
 
-    hnom_cpp = narf.hist_to_pyroot_boost(hnom)
-    hvar_cpp = narf.hist_to_pyroot_boost(hvar, tensor_rank=1)
-    hvarstat_cpp = narf.hist_to_pyroot_boost(hvarstat, tensor_rank=1)
+    def flag_helpers():
+        hnom_cpp = narf.hist_to_pyroot_boost(hnom)
+        hvar_cpp = narf.hist_to_pyroot_boost(hvar, tensor_rank=1)
+        hvarstat_cpp = narf.hist_to_pyroot_boost(hvarstat, tensor_rank=1)
+        helper = ROOT.wrem.PixelMultiplicityHelper[type(hnom_cpp)](
+            ROOT.std.move(hnom_cpp)
+        )
+        helper_var = ROOT.wrem.PixelMultiplicityUncertaintyHelper[nvar, type(hvar_cpp)](
+            ROOT.std.move(hvar_cpp)
+        )
+        helper_varstat = ROOT.wrem.PixelMultiplicityUncertaintyHelper[
+            nvarstat, type(hvarstat_cpp)
+        ](ROOT.std.move(hvarstat_cpp))
+        return helper, helper_var, helper_varstat
 
-    helper = ROOT.wrem.PixelMultiplicityHelper[type(hnom_cpp)](ROOT.std.move(hnom_cpp))
-    helper_var = ROOT.wrem.PixelMultiplicityUncertaintyHelper[nvar, type(hvar_cpp)](
-        ROOT.std.move(hvar_cpp)
-    )
-    helper_varstat = ROOT.wrem.PixelMultiplicityUncertaintyHelper[
-        nvarstat, type(hvarstat_cpp)
-    ](ROOT.std.move(hvarstat_cpp))
+    def response_helpers():
+        hnom_cpp = narf.hist_to_pyroot_boost(hnom)
+        helper = ROOT.wrem.PixelMultiplicityResponseHelper[type(hnom_cpp)](
+            ROOT.std.move(hnom_cpp)
+        )
 
+        def uncertainty_helper(n, hflag, hvalues, relative):
+            hflag_cpp = narf.hist_to_pyroot_boost(hflag, tensor_rank=1)
+            hvalues_cpp = narf.hist_to_pyroot_boost(hvalues, tensor_rank=1)
+            hnom_cpp = narf.hist_to_pyroot_boost(hnom)
+            return ROOT.wrem.PixelMultiplicityResponseUncertaintyHelper[
+                n, type(hflag_cpp), type(hvalues_cpp), type(hnom_cpp)
+            ](
+                ROOT.std.move(hflag_cpp),
+                ROOT.std.move(hvalues_cpp),
+                ROOT.std.move(hnom_cpp),
+                relative,
+                reverse_variations and not relative,
+            )
+
+        helper_var = uncertainty_helper(nvar, hvar, hvar_abs, False)
+        helper_varstat = uncertainty_helper(nvarstat, hvarstat, hvarstat_abs, True)
+        prob_helper = ROOT.wrem.QuantileSplineNoPixelProbabilityHelper(
+            make_quantile_spline_response(response_filename, False)
+        )
+        logger.info(
+            f"Response-based pixel multiplicity weights, probabilities from {response_filename}"
+        )
+        for h in (helper, helper_var, helper_varstat):
+            h.prob_helper = prob_helper
+        return helper, helper_var, helper_varstat
+
+    helpers = response_helpers() if response else flag_helpers()
+    helper, helper_var, helper_varstat = helpers
+    for h in helpers:
+        h.response = response
+        if not response:
+            h.prob_helper = None
     helper_var.tensor_axes = [axis_var]
     helper_varstat.tensor_axes = [axis_varstat]
+
+    # the variations with the flag weights in addition, to book both
+    helper_var.flag_helper = None
+    helper_varstat.flag_helper = None
+    if weights == "both":
+        _, helper_var.flag_helper, helper_varstat.flag_helper = flag_helpers()
+        helper_var.flag_helper.tensor_axes = [axis_var]
+        helper_varstat.flag_helper.tensor_axes = [axis_varstat]
+        helper_var.flag_helper.response = False
+        helper_varstat.flag_helper.response = False
 
     return helper, helper_var, helper_varstat
 
 
-def define_pixel_multiplicity_cols_dimuon(df, cvh_name="cvhideal"):
-    """Inputs of the pixel multiplicity helpers for the non-triggering and the triggering
-    muon of the Z histmakers, from {nonTrig,trig}Muons_{eta,pt,charge}0 and
-    {nonTrig,trig}Muons_<cvh_name>NValidPixelHits0."""
+class PixelMultiplicityColumns:
+    """Input columns of the pixel multiplicity helpers: `flag` for the flag-based ones,
+    and with the probabilities f0 of no valid pixel hit (`prob`, None if not defined)
+    for the response-based ones."""
+
+    def __init__(self, flag, prob=None):
+        self.flag = flag
+        self.prob = prob
+
+    def of(self, helper):
+        """Columns that a helper of make_pixel_multiplicity_helpers takes"""
+        if not helper.response:
+            return self.flag
+        if self.prob is None:
+            raise ValueError(
+                "The response-based pixel multiplicity helpers need the probabilities of no valid pixel hit of the muons"
+            )
+        return [*self.flag, self.prob]
+
+
+def _gen_truth_muon_idx(reco_sel, require_prompt):
+    """Expression of the indices of the generator muons matched to the reco muons of the
+    mask reco_sel, as in filterRecoMuonsByGenTruth (-1 where none)"""
+    return (
+        f"wrem::genTruthMuonIdx({reco_sel}, Muon_genPartIdx, GenPart_pdgId, "
+        f"GenPart_statusFlags, GenPart_status, {'true' if require_prompt else 'false'})"
+    )
+
+
+def _define_pixel_multiplicity_prob(df, prefix, prob_helper):
+    """Probabilities of no valid pixel hit of the muons with the reco kinematics
+    {prefix}_{pt,eta,charge} and the indices of their generator match
+    {prefix}_pixelGenIdx; -1 where there is none"""
+    df = df.Define(
+        f"{prefix}_pixelGenPt",
+        f"wrem::matchedGenMuonVar({prefix}_pixelGenIdx, GenPart_pt)",
+    )
+    df = df.Define(
+        f"{prefix}_pixelGenEta",
+        f"wrem::matchedGenMuonVar({prefix}_pixelGenIdx, GenPart_eta)",
+    )
+    df = df.Define(
+        f"{prefix}_pixelGenCharge",
+        f"wrem::matchedGenMuonCharge({prefix}_pixelGenIdx, GenPart_pdgId)",
+    )
+    df = df.Define(
+        f"{prefix}_probNoValidPixelHit",
+        prob_helper,
+        [
+            f"{prefix}_pt",
+            f"{prefix}_eta",
+            f"{prefix}_charge",
+            f"{prefix}_pixelGenPt",
+            f"{prefix}_pixelGenEta",
+            f"{prefix}_pixelGenCharge",
+        ],
+    )
+    return df, f"{prefix}_probNoValidPixelHit"
+
+
+def define_pixel_multiplicity_cols(
+    df, reco_sel="goodMuons", cvh_name="cvhideal", prob_helper=None, require_prompt=True
+):
+    """Inputs of the pixel multiplicity helpers (PixelMultiplicityColumns) for the muons
+    of the mask reco_sel, all taken as triggering muons (W histmaker), from
+    {reco_sel}_{eta,pt,charge} and Muon_<cvh_name>NValidPixelHits. With prob_helper (that
+    of the response-based helpers), also their probabilities of no valid pixel hit, from
+    their generator match as in filterRecoMuonsByGenTruth (prompt if require_prompt)."""
+    df = df.Define(
+        f"{reco_sel}_{cvh_name}NValidPixelHits",
+        f"Muon_{cvh_name}NValidPixelHits[{reco_sel}]",
+    )
+    df = df.Define(
+        f"{reco_sel}_triggerCat",
+        f"ROOT::VecOps::RVec<wrem::TriggerCat>({reco_sel}_eta.size(), wrem::TriggerCat::triggering)",
+    )
+    cols = PixelMultiplicityColumns(
+        flag=[
+            f"{reco_sel}_triggerCat",
+            f"{reco_sel}_eta",
+            f"{reco_sel}_pt",
+            f"{reco_sel}_charge",
+            f"{reco_sel}_{cvh_name}NValidPixelHits",
+        ]
+    )
+    if prob_helper is not None:
+        df = df.Define(
+            f"{reco_sel}_pixelGenIdx", _gen_truth_muon_idx(reco_sel, require_prompt)
+        )
+        df, cols.prob = _define_pixel_multiplicity_prob(df, reco_sel, prob_helper)
+    return df, cols
+
+
+def define_pixel_multiplicity_cols_dimuon(
+    df, cvh_name="cvhideal", prob_helper=None, require_prompt=True
+):
+    """Inputs of the pixel multiplicity helpers (PixelMultiplicityColumns) for the
+    non-triggering and the triggering muon of the Z histmakers, from
+    {nonTrig,trig}Muons_{eta,pt,charge}0 and {nonTrig,trig}Muons_<cvh_name>NValidPixelHits0.
+    With prob_helper (that of the response-based helpers), also their probabilities of no
+    valid pixel hit, from their generator match as in filterRecoMuonsByGenTruth (prompt
+    if require_prompt)."""
     df = df.DefinePerSample(
         "MuonNonTrigTrig_triggerCat",
         "ROOT::VecOps::RVec<wrem::TriggerCat>{wrem::TriggerCat::nonTriggering, wrem::TriggerCat::triggering}",
     )
-    cols = ["MuonNonTrigTrig_triggerCat"]
+    flag_cols = ["MuonNonTrigTrig_triggerCat"]
     for var, cpp_type in [
         ("eta", "float"),
         ("pt", "float"),
@@ -2336,7 +2537,18 @@ def define_pixel_multiplicity_cols_dimuon(df, cvh_name="cvhideal"):
             f"MuonNonTrigTrig_{var}",
             f"ROOT::VecOps::RVec<{cpp_type}>{{nonTrigMuons_{var}0, trigMuons_{var}0}}",
         )
-        cols.append(f"MuonNonTrigTrig_{var}")
+        flag_cols.append(f"MuonNonTrigTrig_{var}")
+    cols = PixelMultiplicityColumns(flag=flag_cols)
+    if prob_helper is not None:
+        df = df.Define(
+            "MuonNonTrigTrig_pixelGenIdx",
+            "ROOT::VecOps::RVec<int>{"
+            f"{_gen_truth_muon_idx('nonTrigMuons', require_prompt)}[0], "
+            f"{_gen_truth_muon_idx('trigMuons', require_prompt)}[0]}}",
+        )
+        df, cols.prob = _define_pixel_multiplicity_prob(
+            df, "MuonNonTrigTrig", prob_helper
+        )
     return df, cols
 
 
@@ -2351,23 +2563,29 @@ def add_pixel_multiplicity_uncertainty(
     storage_type=hist.storage.Double(),
 ):
     """Variations of the pixel multiplicity correction, with the helpers of
-    make_pixel_multiplicity_helpers: systematic, and statistical if helper_stat is given.
+    make_pixel_multiplicity_helpers and the columns (PixelMultiplicityColumns) of
+    define_pixel_multiplicity_cols[_dimuon]: systematic, and statistical if helper_stat is
+    given. Helpers that carry a `flag_helper` (weights "both") book the variations with the
+    flag weights in addition, as nominal_pixelMultiplicity{Syst,Stat}Flag.
     """
     for name, helper in [("Syst", helper_syst), ("Stat", helper_stat)]:
         if helper is None:
             continue
-        df = df.Define(
-            f"nominal_pixelMultiplicity{name}_tensor",
-            helper,
-            [*pixel_multiplicity_cols, "nominal_weight"],
-        )
-        results.append(
-            df.HistoBoost(
-                f"nominal_pixelMultiplicity{name}",
-                axes,
-                [*nominal_cols, f"nominal_pixelMultiplicity{name}_tensor"],
-                tensor_axes=helper.tensor_axes,
-                storage=storage_type,
+        for suffix, h in [("", helper), ("Flag", getattr(helper, "flag_helper", None))]:
+            if h is None:
+                continue
+            df = df.Define(
+                f"nominal_pixelMultiplicity{name}{suffix}_tensor",
+                h,
+                [*pixel_multiplicity_cols.of(h), "nominal_weight"],
             )
-        )
+            results.append(
+                df.HistoBoost(
+                    f"nominal_pixelMultiplicity{name}{suffix}",
+                    axes,
+                    [*nominal_cols, f"nominal_pixelMultiplicity{name}{suffix}_tensor"],
+                    tensor_axes=h.tensor_axes,
+                    storage=storage_type,
+                )
+            )
     return df
