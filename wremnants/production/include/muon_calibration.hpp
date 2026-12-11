@@ -8,6 +8,7 @@
 #include <TRandom3.h>
 #include <TTree.h>
 #include <algorithm>
+#include <array>
 #include <eigen3/Eigen/Dense>
 #include <fstream>
 #include <math.h>
@@ -424,11 +425,75 @@ RVec<bool> filterRecoMuonsByGenTruth(RVec<bool> muonSelection,
                                      bool requirePrompt = true) {
   ROOT::VecOps::RVec<bool> res(muonSelection.size());
   for (int i = 0; i < muonSelection.size(); i++) {
+    // unmatched muons have Muon_genPartIdx == -1; check before indexing
+    const int idx = Muon_genPartIdx[i];
     res[i] =
-        (muonSelection[i] &&
-         (!(requirePrompt) || GenPart_statusFlags[Muon_genPartIdx[i]] & 0x01) &&
-         (abs(GenPart_pdgId[Muon_genPartIdx[i]]) == MUON_PDGID) &&
-         (GenPart_status[Muon_genPartIdx[i]] == 1));
+        (muonSelection[i] && idx >= 0 && idx < (int)GenPart_pdgId.size() &&
+         (!(requirePrompt) || GenPart_statusFlags[idx] & 0x01) &&
+         (abs(GenPart_pdgId[idx]) == MUON_PDGID) && (GenPart_status[idx] == 1));
+  }
+  return res;
+}
+
+// vals[idx] for each index, the default value of T (0) where the index is not
+// valid (Muon_genPartIdx == -1 for unmatched muons)
+template <typename T>
+RVec<T> takeGenPartOrDefault(const RVec<T> &vals, const RVec<int> &idx) {
+  RVec<T> res(idx.size(), T{});
+  for (std::size_t i = 0; i < idx.size(); ++i) {
+    if (idx[i] >= 0 && idx[i] < static_cast<int>(vals.size()))
+      res[i] = vals[idx[i]];
+  }
+  return res;
+}
+
+// Index of the generator muon matched to each selected reco muon, under the
+// conditions of filterRecoMuonsByGenTruth (Muon_genPartIdx, stable muon,
+// prompt if requirePrompt), -1 where there is none; one entry per selected
+// muon.
+template <typename TPdgId, typename TFlags, typename TStatus>
+RVec<int> genTruthMuonIdx(const RVec<bool> &muonSelection,
+                          const RVec<int> &Muon_genPartIdx,
+                          const RVec<TPdgId> &GenPart_pdgId,
+                          const RVec<TFlags> &GenPart_statusFlags,
+                          const RVec<TStatus> &GenPart_status,
+                          const bool requirePrompt = true) {
+  RVec<int> res;
+  for (std::size_t i = 0; i < muonSelection.size(); ++i) {
+    if (!muonSelection[i])
+      continue;
+    const int idx = Muon_genPartIdx[i];
+    const bool ok =
+        idx >= 0 && idx < static_cast<int>(GenPart_pdgId.size()) &&
+        (!requirePrompt || (GenPart_statusFlags[idx] & 0x01)) &&
+        std::abs(GenPart_pdgId[idx]) == static_cast<int>(MUON_PDGID) &&
+        GenPart_status[idx] == 1;
+    res.push_back(ok ? idx : -1);
+  }
+  return res;
+}
+
+// GenPart_<var> of the matched generator muons (genTruthMuonIdx), 0 where
+// there is none
+template <typename T>
+RVec<float> matchedGenMuonVar(const RVec<int> &genIdx, const RVec<T> &vals) {
+  RVec<float> res(genIdx.size(), 0.f);
+  for (std::size_t i = 0; i < genIdx.size(); ++i) {
+    if (genIdx[i] >= 0)
+      res[i] = vals[genIdx[i]];
+  }
+  return res;
+}
+
+// charge of the matched generator muons (genTruthMuonIdx), 0 where there is
+// none
+template <typename TPdgId>
+RVec<int> matchedGenMuonCharge(const RVec<int> &genIdx,
+                               const RVec<TPdgId> &GenPart_pdgId) {
+  RVec<int> res(genIdx.size(), 0);
+  for (std::size_t i = 0; i < genIdx.size(); ++i) {
+    if (genIdx[i] >= 0)
+      res[i] = GenPart_pdgId[genIdx[i]] > 0 ? -1 : 1;
   }
   return res;
 }
@@ -528,6 +593,20 @@ double calculateQopUnc(float pt, float eta, int charge, double AUnc,
   float k = 1 / pt;
   double kUnc = (AUnc - eUnc * k) * k + charge * MUnc;
   return calculateQopUnc(eta, charge, kUnc);
+}
+
+// Derivative of the variation above with respect to qop at fixed eta and
+// charge: d(delta_qop)/d(qop) = d(delta_k)/dk = AUnc - 2 eUnc k (the M term is
+// a constant shift and does not contribute). This is the Jacobian term of the
+// first-order weight of the transformation qop -> qop + delta_qop(qop) for a
+// muon with response density f,
+//   w = f(qop - delta_qop) (1 - d(delta_qop)/d(qop)) / f(qop)
+//     = 1 - delta_qop f'/f - d(delta_qop)/d(qop).
+// Without it the weights move the response but do not conserve the number of
+// muons: the mean weight is 1 + AUnc instead of 1 for a multiplicative scale.
+double calculateQopUncDerivative(float pt, double AUnc, double eUnc) {
+  const double k = 1. / pt;
+  return AUnc - 2. * eUnc * k;
 }
 
 Eigen::TensorFixedSize<double, Eigen::Sizes<2>>
@@ -1169,7 +1248,22 @@ public:
       : base_t(helper),
         hvar_(std::make_shared<const HISTVAR>(std::move(hvar))) {}
 
+  // Exact first-order weight of a change of the smearing variance,
+  // delta(pt) = sigmasqvar(pt) - sigmasqnom(pt). Adding a Gaussian smearing of
+  // variance D(q) = delta(pt(q)) q^2 to q = qop_reco / qop_gen changes the
+  // response density f by 1/2 (D f)'', so the weight is
+  //   w = 1 + [D'' f + 2 D' f' + D f''] / (2 f)
+  //     = 1 + delta T + pt delta' (-1 - q f'/f) + pt^2 delta'' / 2,
+  // with T = (q^2 f)'' / (2 f) the response of the spline model to a relative
+  // smearing (dweightdsigmasq qop_gen^2) and q f'/f = -dweightdscale qop_reco.
+  // The weight 1 + delta q^2 T used before agrees with it only for
+  // delta ~ pt^2, up to terms of relative order sigma; for the other terms of
+  // the resolution model it changes the yield and shifts the mean of the
+  // response.
   out_tensor_t operator()(const RVec<float> &pts, const RVec<float> &etas,
+                          const RVec<int> &charges, const RVec<float> &genPts,
+                          const RVec<float> &genEtas,
+                          const RVec<int> &genCharges,
                           const RVec<std::pair<double, double>> &weights,
                           const double nominal_weight = 1.0) const {
 
@@ -1177,40 +1271,32 @@ public:
     res.setConstant(nominal_weight);
 
     for (size_t i = 0; i < pts.size(); i++) {
-      const float pt = pts[i];
-      const float eta = etas[i];
+      const double dweightdscale = weights[i].first;
       const double dweightdsigmasq = weights[i].second;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      if (dweightdscale == 0. && dweightdsigmasq == 0.) {
+        continue;
+      }
 
-      const double p = pt * std::cosh(eta);
-      const double qopsq = 1. / p / p;
+      const double pt = pts[i];
+      const float eta = etas[i];
 
-      auto const &resolution_parms =
-          narf::get_value(base_t::hist(), eta).data();
+      const double qop = charges[i] / (pt * std::cosh(eta));
+      const double qopgen =
+          genCharges[i] / (double(genPts[i]) * std::cosh(genEtas[i]));
 
-      const std::size_t idatamc = 0;
-      const double anom = resolution_parms(0, idatamc);
-      const double cnom = resolution_parms(1, idatamc);
-      const double bnom = resolution_parms(2, idatamc);
-      const double dnom = resolution_parms(3, idatamc);
+      // T = (q^2 f)'' / (2 f) and -(1 + q f'/f)
+      const double tsig = dweightdsigmasq * qopgen * qopgen;
+      const double mscale = dweightdscale * qop - 1.;
 
-      const double sigmasqnom =
-          anom + cnom * pt * pt + bnom / (1. + dnom / pt / pt);
-
-      auto const &resolution_parms_var = narf::get_value(*hvar_, eta).data();
+      const auto delta = sigmasq_variation(pt, eta);
 
       out_tensor_t iweight;
       for (std::size_t ivar = 0; ivar < NVar; ++ivar) {
-        const double avar = resolution_parms_var(0, ivar);
-        const double cvar = resolution_parms_var(1, ivar);
-        const double bvar = resolution_parms_var(2, ivar);
-        const double dvar = resolution_parms_var(3, ivar);
-
-        const double sigmasqvar =
-            avar + cvar * pt * pt + bvar / (1. + dvar / pt / pt);
-
-        const double dsigmarelsq = sigmasqvar - sigmasqnom;
-        ;
-        iweight(ivar) = 1. + dweightdsigmasq * dsigmarelsq * qopsq;
+        iweight(ivar) = 1. + delta[0](ivar) * tsig +
+                        pt * delta[1](ivar) * mscale +
+                        0.5 * pt * pt * delta[2](ivar);
       }
 
       const out_tensor_t iweight_clamped = wrem::clip_tensor(iweight, 10.);
@@ -1218,6 +1304,43 @@ public:
       res *= iweight_clamped;
     }
     return res;
+  }
+
+  // delta(pt) = sigmasqvar(pt) - sigmasqnom(pt) of every variation and its
+  // first two derivatives with respect to pt
+  std::array<out_tensor_t, 3> sigmasq_variation(const double pt,
+                                                const float eta) const {
+    auto const &resolution_parms = narf::get_value(base_t::hist(), eta).data();
+
+    const std::size_t idatamc = 0;
+    const auto signom = sigmasq_derivatives(
+        resolution_parms(0, idatamc), resolution_parms(1, idatamc),
+        resolution_parms(2, idatamc), resolution_parms(3, idatamc), pt);
+
+    auto const &resolution_parms_var = narf::get_value(*hvar_, eta).data();
+
+    std::array<out_tensor_t, 3> res;
+    for (std::size_t ivar = 0; ivar < NVar; ++ivar) {
+      const auto sigvar = sigmasq_derivatives(
+          resolution_parms_var(0, ivar), resolution_parms_var(1, ivar),
+          resolution_parms_var(2, ivar), resolution_parms_var(3, ivar), pt);
+      for (std::size_t k = 0; k < 3; ++k) {
+        res[k](ivar) = sigvar[k] - signom[k];
+      }
+    }
+    return res;
+  }
+
+  // sigma_rel^2(pt) = a + c pt^2 + b / (1 + d / pt^2) and its first two
+  // derivatives with respect to pt
+  static std::array<double, 3>
+  sigmasq_derivatives(const double a, const double c, const double b,
+                      const double d, const double pt) {
+    const double pt2 = pt * pt;
+    const double den = pt2 + d;
+    return {a + c * pt2 + b * pt2 / den,
+            2. * c * pt + 2. * b * d * pt / (den * den),
+            2. * c + 2. * b * d * (d - 3. * pt2) / (den * den * den)};
   }
 
 private:
@@ -1234,7 +1357,10 @@ template <typename T> double test_smearing_uncertainty_helper(const T &helper) {
   response_weights.emplace_back(1e-3, 1e-3);
   response_weights.emplace_back(1e-3, 1e-3);
 
-  auto const res = helper(pts, etas, response_weights, 1.0);
+  RVec<int> charges = {1, -1, 1};
+
+  auto const res =
+      helper(pts, etas, charges, pts, etas, charges, response_weights, 1.0);
 
   return res(0);
 }
@@ -1288,8 +1414,13 @@ public:
       const double qopgen = genCharge * 1. / (genPt * std::cosh(genEta));
 
       const double dweightdqop = response_weights[i].first;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      const bool hasResponse =
+          response_weights[i].first != 0. || response_weights[i].second != 0.;
       const auto &params = get_tensor(recEta);
       out_tensor_t delta_qop;
+      out_tensor_t jacobian;
 
       for (std::ptrdiff_t ivar = 0; ivar < nUnc; ++ivar) {
         const double AUnc = params(0, ivar);
@@ -1297,13 +1428,19 @@ public:
         const double MUnc = params(2, ivar);
         double recoQopUnc =
             calculateQopUnc(recPt, recEta, recCharge, AUnc, eUnc, MUnc);
+        const double recoQopUncDerivative =
+            calculateQopUncDerivative(recPt, AUnc, eUnc);
         for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
           const double dir = idownup == 0 ? -1. : 1.;
           delta_qop(ivar, idownup) = recoQopUnc * dir;
+          jacobian(ivar, idownup) =
+              hasResponse ? recoQopUncDerivative * dir : 0.;
         }
       }
 
-      const out_tensor_t alt_weights = dweightdqop * delta_qop + 1.;
+      // first-order weight of qop -> qop + delta_qop(qop) including the
+      // Jacobian term, see calculateQopUncDerivative
+      const out_tensor_t alt_weights = dweightdqop * delta_qop + 1. - jacobian;
       const out_tensor_t alt_weights_clamped =
           wrem::clip_tensor(alt_weights, 10.);
 
@@ -1355,8 +1492,13 @@ public:
       const double qopgen = genCharge * 1. / (genPt * std::cosh(genEta));
 
       const double &dweightdqop = response_weights[i].first;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      const bool hasResponse =
+          response_weights[i].first != 0. || response_weights[i].second != 0.;
 
       out_tensor_chip_t delta_qop;
+      out_tensor_chip_t jacobian;
 
       const unsigned int iEta =
           std::clamp(correctionHist_->template axis<0>().index(recEtas[i]), 0,
@@ -1364,14 +1506,19 @@ public:
       const auto &params = correctionHist_->at(iEta).data();
       double recoK = 1.0 / recPts[i];
       double recoKUnc = 0.0;
+      // d(recoKUnc)/d(recoK): the Jacobian term of the weight, see
+      // calculateQopUncDerivative
+      double recoKUncDerivative = 0.0;
       enum calVarFlagsScheme { AFlag = 1, eFlag = 2, MFlag = 4 };
       if (calVarFlags & AFlag) {
         const double AUnc = params(0);
         recoKUnc += AUnc * recoK;
+        recoKUncDerivative += AUnc;
       }
       if (calVarFlags & eFlag) {
         const double eUnc = params(1);
         recoKUnc += -1.0 * eUnc * recoK * recoK;
+        recoKUncDerivative += -2.0 * eUnc * recoK;
       }
       if (calVarFlags & MFlag) {
         const double MUnc = params(2);
@@ -1383,9 +1530,11 @@ public:
       for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
         const double dir = idownup == 0 ? -1. : 1.;
         delta_qop(idownup) = recoQopUnc * dir;
+        jacobian(idownup) = hasResponse ? recoKUncDerivative * dir : 0.;
       }
 
-      const out_tensor_chip_t alt_weights = dweightdqop * delta_qop + 1.;
+      const out_tensor_chip_t alt_weights =
+          dweightdqop * delta_qop + 1. - jacobian;
       const out_tensor_chip_t alt_weights_clamped =
           wrem::clip_tensor(alt_weights, 10.);
 
@@ -1439,8 +1588,13 @@ public:
       const double qopgen = genCharge * 1. / (genPt * std::cosh(genEta));
 
       const double &dweightdqop = response_weights[i].first;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      const bool hasResponse =
+          response_weights[i].first != 0. || response_weights[i].second != 0.;
 
       out_tensor_t delta_qop;
+      out_tensor_t jacobian;
 
       const unsigned int iEta =
           std::clamp(correctionHist_->template axis<0>().index(recEtas[i]), 0,
@@ -1448,14 +1602,19 @@ public:
       const auto &params = correctionHist_->at(iEta).data();
       double recoK = 1.0 / recPts[i];
       double recoKUnc = 0.0;
+      // d(recoKUnc)/d(recoK): the Jacobian term of the weight, see
+      // calculateQopUncDerivative
+      double recoKUncDerivative = 0.0;
       enum calVarFlagsScheme { AFlag = 1, eFlag = 2, MFlag = 4 };
       if (calVarFlags & AFlag) {
         const double AUnc = params(0);
         recoKUnc += AUnc * recoK;
+        recoKUncDerivative += AUnc;
       }
       if (calVarFlags & eFlag) {
         const double eUnc = params(1);
         recoKUnc += -1.0 * eUnc * recoK * recoK;
+        recoKUncDerivative += -2.0 * eUnc * recoK;
       }
       if (calVarFlags & MFlag) {
         const double MUnc = params(2);
@@ -1467,9 +1626,10 @@ public:
       for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
         const double dir = idownup == 0 ? -1. : 1.;
         delta_qop(idownup) = recoQopUnc * dir;
+        jacobian(idownup) = hasResponse ? recoKUncDerivative * dir : 0.;
       }
 
-      const out_tensor_t alt_weights = dweightdqop * delta_qop + 1.;
+      const out_tensor_t alt_weights = dweightdqop * delta_qop + 1. - jacobian;
       const out_tensor_t alt_weights_clamped =
           wrem::clip_tensor(alt_weights, 10.);
 
@@ -1519,8 +1679,13 @@ public:
       const double qopgen = genCharge * 1. / (genPt * std::cosh(genEta));
 
       const double &dweightdqop = response_weights[i].first;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      const bool hasResponse =
+          response_weights[i].first != 0. || response_weights[i].second != 0.;
 
       out_tensor_chip_t delta_qop;
+      out_tensor_chip_t jacobian;
 
       const unsigned int iEta =
           std::clamp(correctionHist_->template axis<0>().index(recEtas[i]), 0,
@@ -1536,9 +1701,12 @@ public:
       for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
         const double dir = idownup == 0 ? -1. : 1.;
         delta_qop(idownup) = recoQopUnc * dir;
+        // d(recoKUnc)/d(recoK) inside the pT bin, see calculateQopUncDerivative
+        jacobian(idownup) = hasResponse ? (nonClosure - 1) * dir : 0.;
       }
 
-      const out_tensor_chip_t alt_weights = dweightdqop * delta_qop + 1.;
+      const out_tensor_chip_t alt_weights =
+          dweightdqop * delta_qop + 1. - jacobian;
       const out_tensor_chip_t alt_weights_clamped =
           wrem::clip_tensor(alt_weights, 10.);
 
@@ -1719,9 +1887,10 @@ public:
 
       const double qop = charge / pt / std::cosh(eta);
 
-      // ``sigmarel_ * qop`` is signed (qop is negative for q<0); std::normal_distribution
-      // requires stddev > 0. Sigmarel == 0 (legitimate "no smearing") collapses
-      // to a δ-function -- pass pt through unchanged in that case.
+      // ``sigmarel_ * qop`` is signed (qop is negative for q<0);
+      // std::normal_distribution requires stddev > 0. Sigmarel == 0 (legitimate
+      // "no smearing") collapses to a δ-function -- pass pt through unchanged
+      // in that case.
       const double dsigma = std::abs(sigmarel_ * qop);
 
       if (dsigma > 0.) {
@@ -1825,7 +1994,11 @@ public:
 
       const double dmu = scalerel_ * qop;
 
-      const double dweight = dweightdmu * dmu;
+      // first-order weight of qop -> (1 + scalerel) qop including the
+      // Jacobian term, see calculateQopUncDerivative
+      const bool hasResponse =
+          weights[i].first != 0. || weights[i].second != 0.;
+      const double dweight = dweightdmu * dmu - (hasResponse ? scalerel_ : 0.);
       const double iweight = std::clamp(1. + dweight, -10., 10.);
       res *= iweight;
     }
@@ -1895,6 +2068,129 @@ public:
 
 private:
   std::shared_ptr<const HIST> hist_;
+};
+
+// Response-based pixel multiplicity weights. The flag-based helpers above
+// weight a muon by its own pixel-hit flag, w0 without a valid pixel hit and w1
+// with one, so that the few percent of muons without one carry a weight far
+// from one and the variation templates are dominated by their binomial
+// fluctuation. Here a muon with a probability f0 >= 0 of having no valid pixel
+// hit given its generated kinematics and response
+// (QuantileSplineNoPixelProbabilityHelper) gets the expectation of that weight,
+//   w = (1 - f0) w1 + f0 w0,
+// with w0, w1 the entries of the same histogram for its trigger category, eta
+// and charge; muons with f0 < 0 (no generated match, charge flip, no
+// probability) keep their flag weight.
+template <typename HIST> class PixelMultiplicityResponseHelper {
+public:
+  PixelMultiplicityResponseHelper(HIST &&hist)
+      : hist_(std::make_shared<const HIST>(std::move(hist))) {}
+
+  double operator()(const ROOT::VecOps::RVec<TriggerCat> &trigcats,
+                    const ROOT::VecOps::RVec<float> &etas,
+                    const ROOT::VecOps::RVec<float> &pts,
+                    const ROOT::VecOps::RVec<int> &charges,
+                    const ROOT::VecOps::RVec<int> &nvalidpixels,
+                    const ROOT::VecOps::RVec<double> &probs) const {
+    double w = 1.;
+
+    using enum_t = std::underlying_type_t<TriggerCat>;
+
+    for (unsigned int i = 0; i < trigcats.size(); ++i) {
+      const auto trigcat = static_cast<enum_t>(trigcats[i]);
+      const double f0 = probs[i];
+      if (f0 < 0.) {
+        w *= narf::get_value(*hist_, trigcat, etas[i], charges[i],
+                             nvalidpixels[i]);
+        continue;
+      }
+      const double w0 =
+          narf::get_value(*hist_, trigcat, etas[i], charges[i], 0);
+      const double w1 =
+          narf::get_value(*hist_, trigcat, etas[i], charges[i], 1);
+      w *= (1. - f0) * w1 + f0 * w0;
+    }
+
+    return w;
+  }
+
+private:
+  std::shared_ptr<const HIST> hist_;
+};
+
+// Variations of the response-based weights. HIST_FLAG is the histogram of the
+// flag-based helper (PixelMultiplicityUncertaintyHelper), for the muons
+// without probability. For the others the variation is computed from the
+// histogram of the varied weights HIST_VAR, w = (1 - f0) w1 + f0 w0, divided
+// by the response-based nominal weight from HIST_NOM if relative (the
+// statistical variations, relative to the nominal weight as the flag-based
+// ones), and inverted if reverse (the variations that undo the nominal weight
+// when that is applied: the inverse of the mixture, not the mixture of the
+// inverse weights).
+template <std::size_t N, typename HIST_FLAG, typename HIST_VAR,
+          typename HIST_NOM>
+class PixelMultiplicityResponseUncertaintyHelper {
+public:
+  using tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<N>>;
+
+  PixelMultiplicityResponseUncertaintyHelper(HIST_FLAG &&hist_flag,
+                                             HIST_VAR &&hist_var,
+                                             HIST_NOM &&hist_nom,
+                                             const bool relative,
+                                             const bool reverse)
+      : hist_flag_(std::make_shared<const HIST_FLAG>(std::move(hist_flag))),
+        hist_var_(std::make_shared<const HIST_VAR>(std::move(hist_var))),
+        hist_nom_(std::make_shared<const HIST_NOM>(std::move(hist_nom))),
+        relative_(relative), reverse_(reverse) {}
+
+  tensor_t operator()(const ROOT::VecOps::RVec<TriggerCat> &trigcats,
+                      const ROOT::VecOps::RVec<float> &etas,
+                      const ROOT::VecOps::RVec<float> &pts,
+                      const ROOT::VecOps::RVec<int> &charges,
+                      const ROOT::VecOps::RVec<int> &nvalidpixels,
+                      const ROOT::VecOps::RVec<double> &probs,
+                      const double nominal_weight = 1.) const {
+    tensor_t res;
+    res.setConstant(nominal_weight);
+
+    using enum_t = std::underlying_type_t<TriggerCat>;
+
+    for (unsigned int i = 0; i < trigcats.size(); ++i) {
+      const auto trigcat = static_cast<enum_t>(trigcats[i]);
+      const double f0 = probs[i];
+      if (f0 < 0.) {
+        res *= narf::get_value(*hist_flag_, trigcat, etas[i], charges[i],
+                               nvalidpixels[i])
+                   .data();
+        continue;
+      }
+      const tensor_t v0 =
+          narf::get_value(*hist_var_, trigcat, etas[i], charges[i], 0).data();
+      const tensor_t v1 =
+          narf::get_value(*hist_var_, trigcat, etas[i], charges[i], 1).data();
+      double den = 1.;
+      if (relative_) {
+        const double w0 =
+            narf::get_value(*hist_nom_, trigcat, etas[i], charges[i], 0);
+        const double w1 =
+            narf::get_value(*hist_nom_, trigcat, etas[i], charges[i], 1);
+        den = (1. - f0) * w1 + f0 * w0;
+      }
+      for (std::size_t k = 0; k < N; ++k) {
+        const double w = ((1. - f0) * v1(k) + f0 * v0(k)) / den;
+        res(k) *= reverse_ ? 1. / w : w;
+      }
+    }
+
+    return res;
+  }
+
+private:
+  std::shared_ptr<const HIST_FLAG> hist_flag_;
+  std::shared_ptr<const HIST_VAR> hist_var_;
+  std::shared_ptr<const HIST_NOM> hist_nom_;
+  bool relative_;
+  bool reverse_;
 };
 
 Eigen::Matrix<double, 1, 6>
