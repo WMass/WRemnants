@@ -61,7 +61,10 @@ prefsrLeptons(const ROOT::VecOps::RVec<int> &status,
     const bool is_status746 = istatus == 746;
     const bool is_status22 = istatus == 22;
     const bool is_status23 = istatus == 23;
-    const int &motherPdgId = pdgId[imotherIdx];
+    const int motherPdgId =
+        (imotherIdx >= 0 && static_cast<std::size_t>(imotherIdx) < ngenparts)
+            ? pdgId[imotherIdx]
+            : 0;
     const bool is_motherV = motherPdgId == 23 || std::abs(motherPdgId) == 24;
 
     const bool is_photos = is_lepton && is_status746 && is_motherV;
@@ -173,6 +176,11 @@ scale_tensor_t makeScaleTensor(const Vec_f &scale_weights, double thres) {
   // ordering of the tensor axes are mur, muf with elements ordered
   // 0.5, 1.0, 2.0 clip large weights when filling
 
+  if (scale_weights.size() < 9) {
+    throw std::out_of_range(
+        "makeScaleTensor: expected at least 9 LHEScaleWeight entries, got " +
+        std::to_string(scale_weights.size()));
+  }
   scale_tensor_t res;
   res(0, 0) =
       std::clamp<double>(scale_weights[0], -thres, thres); // mur=0.5 muf=0.5;

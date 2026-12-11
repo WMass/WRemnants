@@ -2434,7 +2434,7 @@ def build_graph(df, dataset):
                 theory_corrs,
                 base_name="nominal",
                 modify_central_weight=not args.theoryCorrAltOnly,
-                isW=isW,
+                isW=isW or isBSM,
                 storage_type=storage_type,
             )
         if isWorZ:

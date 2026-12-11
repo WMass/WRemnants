@@ -9,6 +9,8 @@
 
 #include "defines.hpp"
 #include <algorithm>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace ROOT;
@@ -425,6 +427,12 @@ TVector2 transverseVectorSum(const Vec_f &pt, const Vec_f &phi) {
 }
 
 Vec_f slice_vec(const Vec_f &vec, int start, int end) {
+  if (start < 0 || end < start || static_cast<std::size_t>(end) > vec.size()) {
+    throw std::out_of_range("slice_vec: requested range [" +
+                            std::to_string(start) + ", " + std::to_string(end) +
+                            ") exceeds vector size " +
+                            std::to_string(vec.size()));
+  }
   Vec_f res(end - start, 0);
   std::copy(vec.begin() + start, vec.begin() + end, res.begin());
   return res;
@@ -432,6 +440,13 @@ Vec_f slice_vec(const Vec_f &vec, int start, int end) {
 
 template <std::ptrdiff_t N, typename V>
 auto vec_to_tensor(const V &vec, std::size_t start = 0) {
+  if (N < 0 || start > vec.size() ||
+      static_cast<std::size_t>(N) > vec.size() - start) {
+    throw std::out_of_range(
+        "vec_to_tensor: requested range [" + std::to_string(start) + ", " +
+        std::to_string(start + N) + ") exceeds vector size " +
+        std::to_string(vec.size()));
+  }
   Eigen::TensorFixedSize<typename V::value_type, Eigen::Sizes<N>> res;
   std::copy(vec.begin() + start, vec.begin() + start + N, res.data());
   return res;
@@ -439,6 +454,13 @@ auto vec_to_tensor(const V &vec, std::size_t start = 0) {
 
 template <typename T, std::ptrdiff_t N, typename V>
 auto vec_to_tensor_t(const V &vec, std::size_t start = 0) {
+  if (N < 0 || start > vec.size() ||
+      static_cast<std::size_t>(N) > vec.size() - start) {
+    throw std::out_of_range(
+        "vec_to_tensor_t: requested range [" + std::to_string(start) + ", " +
+        std::to_string(start + N) + ") exceeds vector size " +
+        std::to_string(vec.size()));
+  }
   Eigen::TensorFixedSize<T, Eigen::Sizes<N>> res;
   std::copy(vec.begin() + start, vec.begin() + start + N, res.data());
   return res;

@@ -1328,6 +1328,11 @@ def define_scale_tensor(df):
     if "scaleWeights_tensor" in df.GetColumnNames():
         logger.debug("scaleWeight_tensor already defined, do nothing here.")
         return df
+    if not df.HasColumn("LHEScaleWeight"):
+        logger.warning(
+            "'LHEScaleWeight' not in list of columns, scale weight tensor can not be defined"
+        )
+        return df
     # convert vector of scale weights to 3x3 tensor and clip weights to |weight|<10.
     df = df.Define(
         "scaleWeights_tensor",
@@ -1376,15 +1381,23 @@ def add_theory_hists(
         scale_cols = cols
 
     isZ = dataset_name in samples.zprocs
+    isBSM = samples.is_bsm(dataset_name)
 
-    df = define_scale_tensor(df)
-
-    if not df.HasColumn("MEParamWeight") and not df.HasColumn("LHEReweightingWeight"):
-        logger.warning(
-            "'MEParamWeight' and 'LHEReweightingWeight' not in list of columns, mass, width, and sin2theta weight tensors can not be defined"
+    if isBSM:
+        logger.info(
+            f"Skipping LHEScaleWeight and MEParamWeight tensors for BSM dataset {dataset_name}"
         )
     else:
-        df = define_mass_width_sin2theta_weights(df, dataset_name)
+        df = define_scale_tensor(df)
+
+        if not df.HasColumn("MEParamWeight") and not df.HasColumn(
+            "LHEReweightingWeight"
+        ):
+            logger.warning(
+                "'MEParamWeight' and 'LHEReweightingWeight' not in list of columns, mass, width, and sin2theta weight tensors can not be defined"
+            )
+        else:
+            df = define_mass_width_sin2theta_weights(df, dataset_name)
 
     # common kwargs
     info = dict(
@@ -1396,7 +1409,8 @@ def add_theory_hists(
     )
 
     add_pdf_hists(results, df, dataset_name, axes, cols, args.pdfs, **info)
-    add_qcdScale_hist(results, df, scale_axes, scale_cols, **info)
+    if df.HasColumn("scaleWeights_tensor_wnom"):
+        add_qcdScale_hist(results, df, scale_axes, scale_cols, **info)
 
     theory_corrs = [
         *args.theoryCorr,
