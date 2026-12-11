@@ -9,6 +9,7 @@
 
 #include "defines.hpp"
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 using namespace ROOT;
@@ -818,9 +819,10 @@ public:
 
       const double logGammaTargetRatio = std::log(gamma0 / gammaSource);
 
-      // find closest width weight to compensate for change in width which
-      // accompanies the original mass weight
-      double mindistance = std::numeric_limits<double>::infinity();
+      // Prefer interpolation: powers above one amplify rounding of the stored
+      // width weights. If no point brackets the target with the nominal width,
+      // fall back to the nearest non-nominal point in log width.
+      auto best = std::make_pair(true, std::numeric_limits<double>::infinity());
       std::size_t widthIdx = 0;
       double widthPower = 0.;
       for (std::size_t j = 0; j < widthVals.size(); ++j) {
@@ -830,10 +832,12 @@ public:
           continue;
         }
         const double distance = std::fabs(logGammaRatio - logGammaTargetRatio);
-        if (distance < mindistance) {
-          mindistance = distance;
+        const double power = logGammaTargetRatio / logGammaRatio;
+        const auto candidate = std::make_pair(power < 0. || power > 1., distance);
+        if (candidate < best) {
+          best = candidate;
           widthIdx = j;
-          widthPower = logGammaTargetRatio / logGammaRatio;
+          widthPower = power;
         }
       }
 

@@ -9,22 +9,34 @@ from wremnants.production import generator_level_definitions, helicity_utils_pol
 
 class ProductionVariationsTest(unittest.TestCase):
     def test_width_decorrelation(self):
-        # W mass grid endpoints and nominal point, with distinguishable weights.
+        # W mass grid endpoints, nominal and an interior point with two bracketing widths.
         df = ROOT.RDataFrame(1).Define(
             "weights",
-            """wrem::MassWeightHelper<3> helper(
-                80.379, 2.0911383956149385, {80.279, 80.379, 80.479},
+            """wrem::MassWeightHelper<4> helper(
+                80.379, 2.0911383956149385, {80.279, 80.379, 80.389, 80.479},
                 {2.09053, 2.09173, 2.043, 2.085, 2.127});
-            return helper({1.f, 1.5f, 1.f}, {0.75f, 1.125f, 1.f, 1.25f, 1.5f});""",
+            return helper({1.f, 1.5f, 1.f, 1.f}, {0.75f, 1.125f, 0.875f, 1.25f, 1.5f});""",
         )
         for i, mass, width, weight in [
-            (0, 80.279, 2.09173, 1.125),
-            (2, 80.479, 2.085, 1.25),
+            (0, 80.279, 2.127, 1.5),
+            (2, 80.389, 2.085, 1.25),
+            (3, 80.479, 2.043, 0.875),
         ]:
             power = -3 * math.log(mass / 80.379) / math.log(width / 2.0911383956149385)
+            self.assertTrue(0 < power <= 1)
             value = df.Define("w", f"weights({i})").Sum("w").GetValue()
             self.assertAlmostEqual(value, weight**power)
         self.assertEqual(df.Define("w", "weights(1)").Sum("w").GetValue(), 1.5)
+
+    def test_width_target_beyond_grid(self):
+        df = ROOT.RDataFrame(1).Define(
+            "weight",
+            """wrem::MassWeightHelper<1> helper(10., 2., {9.}, {2.4, 2.1, 2.});
+            return helper({1.f}, {1.25f, 1.125f, 1.f})(0);""",
+        )
+        power = -3 * math.log(9.0 / 10.0) / math.log(2.4 / 2.0)
+        self.assertGreater(power, 1)
+        self.assertAlmostEqual(df.Sum("weight").GetValue(), 1.25**power)
 
     def test_nominal_width_cannot_supply_a_shift(self):
         df = ROOT.RDataFrame(1).Define(
