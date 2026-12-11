@@ -5,6 +5,7 @@ import re
 import hist
 import lz4.frame
 import numpy as np
+import pandas as pd
 
 from wremnants.postprocessing import pdf_tools, rabbit_helpers
 from wremnants.utilities import binning, samples, theory_utils
@@ -979,6 +980,13 @@ def symmetrize_unc_matrix(matrix, labels, symm_type):
     if symm_type not in ["quadratic", "average"]:
         raise NotImplementedError(f"Symmetrization type {symm_type} not supported!")
 
+    if isinstance(matrix, pd.DataFrame):
+        # pandas can expose a read-only array. Keep the grid axes on the result.
+        values = symmetrize_unc_matrix(matrix.to_numpy(copy=True), labels, symm_type)
+        return pd.DataFrame(
+            values, index=matrix.index, columns=matrix.columns[: values.shape[1]]
+        )
+
     if hasattr(matrix, "values") and not callable(matrix.values):
         values = matrix.values
     elif hasattr(matrix, "values") and callable(matrix.values):
@@ -998,22 +1006,21 @@ def symmetrize_unc_matrix(matrix, labels, symm_type):
                 f"Number of nuisances should be half the number of eigenvectors when using average symmetrization! Found {len(labels)} nuisances and {values.shape[-1]} symmetric variations. Please check the input matrix and labels."
             )
 
-        values[:, : len(labels)] = symm_avg
-
-        return matrix.iloc[:, : len(labels)]
+        return symm_avg
 
     avg_idx = np.char.find(labels, "Avg") != -1
     symm_diff = 0.5 * np.sqrt(3) * (values[:, ::2] + values[:, 1::2])
-    symm_diff = 0
+
+    n_avg = np.count_nonzero(avg_idx)
+    n_pairs = symm_avg.shape[1]
+    if len(labels) != 2 * n_pairs or n_avg != n_pairs:
+        raise ValueError(
+            f"Expected {n_pairs} Avg and {n_pairs} Diff nuisance labels for quadratic "
+            f"symmetrization, got {n_avg} Avg and {len(labels) - n_avg} Diff."
+        )
 
     values[:, avg_idx] = symm_avg
     values[:, ~avg_idx] = symm_diff
-
-    if np.count_nonzero(avg_idx) != symm_avg.shape[1]:
-        raise ValueError(
-            f"Found inconsistent number of Avg nuisances (Avg: {np.count_nonzero(avg_idx)}, Symm: {symm_avg.shape[1]}, Diff {symm_diff.shape[1]}) for quadratic symmetrization."
-        )
-
     return matrix
 
 

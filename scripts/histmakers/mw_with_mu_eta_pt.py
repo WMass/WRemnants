@@ -15,6 +15,7 @@ import ROOT
 import narf
 from wremnants.production import (
     generator_level_definitions,
+    mcstat_folds,
     muon_calibration,
     muon_efficiencies_binned,
     muon_efficiencies_cvh,
@@ -1169,7 +1170,10 @@ def build_graph(df, dataset):
     ########################################################################
     # gen match to bare muons to select only prompt muons from MC processes, but also including tau decays (defined here because needed for veto SF)
     if not dataset.is_data and not isQCDMC and not args.noGenMatchMC:
-        df = generator_level_definitions.define_postfsr_vars(df)
+        # onia samples: the muons of the onium decay are not flagged prompt, match to them as well
+        df = generator_level_definitions.define_postfsr_vars(
+            df, onia_as_prompt=dataset.group == "Quarkonia"
+        )
         df = df.Filter(
             "wrem::hasMatchDR2(goodMuons_eta0,goodMuons_phi0,GenPart_eta[postfsrMuons],GenPart_phi[postfsrMuons],0.09)"
         )
@@ -2273,6 +2277,11 @@ def build_graph(df, dataset):
         nominal = df.HistoBoost("nominal", axes, cols)
         results.append(nominal)
     else:
+        if args.mcStatFolds > 1:
+            # the nominal and all its variations booked from axes and cols below
+            df, axes, cols = mcstat_folds.add_mc_stat_fold_axis(
+                df, axes, cols, args.mcStatFolds, args.mcStatFoldSeed
+            )
         nominal = df.HistoBoost("nominal", axes, [*cols, "nominal_weight"])
         results.append(nominal)
         results.append(
