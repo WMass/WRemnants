@@ -120,7 +120,7 @@ jobs:
 
       - name: run unit tests
         run: |
-          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh -m pytest scripts/tests/test_theory_corr_name_flags.py
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh -m pytest scripts/tests/test_theory_corr_name_flags.py scripts/tests/test_bsm_theory_weights.py
 
   setenv:
     runs-on: [self-hosted, linux, x64]

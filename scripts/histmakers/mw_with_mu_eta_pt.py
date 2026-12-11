@@ -754,7 +754,7 @@ def build_graph(df, dataset):
     results = []
     df = nano_compat.define_nano_compat(df, args.nanoVersion)
     isW = dataset.group in ["Wmunu", "Wtaunu"]
-    isBSM = dataset.name.startswith("WtoNMu")
+    isBSM = samples.is_bsm(dataset.name)
     isWmunu = isBSM or dataset.group in ["Wmunu"]
     isZ = dataset.group in ["Zmumu", "Ztautau"]
     isZmumu = dataset.group in ["Zmumu"]
@@ -2434,7 +2434,7 @@ def build_graph(df, dataset):
                 theory_corrs,
                 base_name="nominal",
                 modify_central_weight=not args.theoryCorrAltOnly,
-                isW=isW,
+                isW=isW or isBSM,
                 storage_type=storage_type,
             )
         if isWorZ:
