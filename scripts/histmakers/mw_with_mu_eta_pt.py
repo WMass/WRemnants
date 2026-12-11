@@ -32,6 +32,7 @@ from wremnants.production import (
     theoryAgnostic_tools,
     top_corrections,
     unfolding_tools,
+    upsilon_iso_sf,
     vertex,
 )
 from wremnants.production.datasets.dataset_tools import getDatasets
@@ -100,6 +101,12 @@ parser.add_argument(
     "--selectVetoEventsMC",
     action="store_true",
     help="Select events which fail the veto, by enforcing at least two prompt postFSR muons in acceptance",
+)
+parser.add_argument(
+    "--upsilonIsoSF",
+    type=str,
+    default="default",
+    help="Upsilon-specific isolation SF .pkl.lz4 file ('default' uses era default if available, 'none' disables)",
 )
 parser.add_argument(
     "--noTrigger",
@@ -588,6 +595,20 @@ else:
 
 logger.info(f"SF file: {args.sfFile}")
 
+upsilon_iso_sf_helpers = None
+upsilon_iso_sf_syst_helpers = None
+if not args.noScaleFactors and args.upsilonIsoSF != "none":
+    ups_sf_file = (
+        upsilon_iso_sf.default_upsilon_iso_sf_file(era)
+        if args.upsilonIsoSF == "default"
+        else args.upsilonIsoSF
+    )
+    if ups_sf_file is not None:
+        upsilon_iso_sf_helpers, upsilon_iso_sf_syst_helpers = (
+            upsilon_iso_sf.make_upsilon_iso_sf_helpers(ups_sf_file)
+        )
+    elif args.upsilonIsoSF != "default":
+        raise FileNotFoundError(f"Upsilon iso SF file not found: {args.upsilonIsoSF}")
 muon_efficiency_helper_syst_altBkg = {}
 if not args.noScaleFactors:
     for es in common.muonEfficiency_altBkgSyst_effSteps:
@@ -1382,6 +1403,14 @@ def build_graph(df, dataset):
         if not args.smooth3dsf:
             columnsForSF.remove("goodMuons_tnpUT0")
 
+        apply_upsilon_iso_sf = (
+            not isQCDMC
+            and not args.noScaleFactors
+            and upsilon_iso_sf_helpers is not None
+            and dataset.name in upsilon_iso_sf_helpers
+            and hasattr(muon_efficiency_helper, "iso_only_helper")
+        )
+
         if not isQCDMC and not args.noScaleFactors:
             df = df.Define(
                 "weight_fullMuonSF_withTrackingReco",
@@ -1389,6 +1418,22 @@ def build_graph(df, dataset):
                 columnsForSF,
             )
             weight_expr += "*weight_fullMuonSF_withTrackingReco"
+            if apply_upsilon_iso_sf:
+                df = df.Define(
+                    "weight_zPoleIsoSF",
+                    muon_efficiency_helper.iso_only_helper,
+                    columnsForSF,
+                )
+                df = df.Define(
+                    "weight_upsilonIsoSF",
+                    upsilon_iso_sf_helpers[dataset.name],
+                    ["goodMuons_tnpPt0", "goodMuons_tnpEta0", "passIso"],
+                )
+                df = df.Define(
+                    "weight_upsilonIsoSF_ratio",
+                    "weight_zPoleIsoSF > 0. ? weight_upsilonIsoSF / weight_zPoleIsoSF : weight_upsilonIsoSF",
+                )
+                weight_expr += "*weight_upsilonIsoSF_ratio"
 
             if args.cvhBadModules == "sf":
                 # alternative to the geometric veto applied above: downweight MC
@@ -2472,8 +2517,18 @@ def build_graph(df, dataset):
                     cols,
                     what_analysis=thisAnalysis,
                     smooth3D=args.smooth3dsf,
+                    zero_iso_unc=apply_upsilon_iso_sf,
                     storage_type=storage_type,
                 )
+                if apply_upsilon_iso_sf:
+                    df = systematics.add_upsilon_iso_sf_unc_hists(
+                        results,
+                        df,
+                        upsilon_iso_sf_syst_helpers[dataset.name],
+                        axes,
+                        cols,
+                        storage_type=storage_type,
+                    )
                 for es in common.muonEfficiency_altBkgSyst_effSteps:
                     df = systematics.add_muon_efficiency_unc_hists_altBkg(
                         results,

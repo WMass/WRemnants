@@ -848,6 +848,7 @@ def add_muon_efficiency_unc_hists(
     smooth3D=False,
     singleMuonCollection="goodMuons",
     customHistNameTag="",
+    zero_iso_unc=False,
     **kwargs,
 ):
 
@@ -959,11 +960,24 @@ def add_muon_efficiency_unc_hists(
         statNameBase = "effStatTnP"
         if len(customHistNameTag):
             statNameBase += f"_{customHistNameTag}"
-        df = df.Define(
-            f"{statNameBase}_{key}_tensor",
-            helper,
-            [*muon_columns_stat_step, "nominal_weight"],
-        )
+        stat_col = f"{statNameBase}_{key}_tensor"
+        if zero_iso_unc and "iso" in key:
+            raw_col = f"{stat_col}_raw"
+            df = df.Define(
+                raw_col,
+                helper,
+                [*muon_columns_stat_step, "nominal_weight"],
+            )
+            df = df.Define(
+                stat_col,
+                f"wrem::fill_constant_weight_tensor({raw_col}, nominal_weight)",
+            )
+        else:
+            df = df.Define(
+                stat_col,
+                helper,
+                [*muon_columns_stat_step, "nominal_weight"],
+            )
         name = common.hist_name(base_name, syst=f"{statNameBase}_{key}")
         add_syst_hist(
             results,
@@ -971,7 +985,7 @@ def add_muon_efficiency_unc_hists(
             name,
             axes,
             cols,
-            f"{statNameBase}_{key}_tensor",
+            stat_col,
             helper.tensor_axes,
             **kwargs,
         )
@@ -979,9 +993,24 @@ def add_muon_efficiency_unc_hists(
     systNameBase = "effSystTnP"
     if len(customHistNameTag):
         systNameBase += f"_{customHistNameTag}"
-    df = df.Define(
-        f"{systNameBase}_weight", helper_syst, [*muon_columns_syst, "nominal_weight"]
-    )
+    syst_col = f"{systNameBase}_weight"
+    if zero_iso_unc:
+        raw_syst_col = f"{syst_col}_raw"
+        df = df.Define(
+            raw_syst_col,
+            helper_syst,
+            [*muon_columns_syst, "nominal_weight"],
+        )
+        df = df.Define(
+            syst_col,
+            f"wrem::zero_iso_slice_eff_syst({raw_syst_col}, nominal_weight)",
+        )
+    else:
+        df = df.Define(
+            syst_col,
+            helper_syst,
+            [*muon_columns_syst, "nominal_weight"],
+        )
     name = common.hist_name(base_name, syst=f"{systNameBase}")
     add_syst_hist(
         results,
@@ -989,11 +1018,47 @@ def add_muon_efficiency_unc_hists(
         name,
         axes,
         cols,
-        f"{systNameBase}_weight",
+        syst_col,
         helper_syst.tensor_axes,
         **kwargs,
     )
 
+    return df
+
+
+def add_upsilon_iso_sf_unc_hists(
+    results,
+    df,
+    helper_syst,
+    axes,
+    cols,
+    base_name="nominal",
+    singleMuonCollection="goodMuons",
+    **kwargs,
+):
+    """Book eigenvector variation histogram for Upsilon-specific isolation SF."""
+    tensor_col = "upsilonIsoSF_tensor"
+    df = df.Define(
+        tensor_col,
+        helper_syst,
+        [
+            f"{singleMuonCollection}_tnpPt0",
+            f"{singleMuonCollection}_tnpEta0",
+            "passIso",
+            "nominal_weight",
+        ],
+    )
+    name = common.hist_name(base_name, syst="upsilonIsoSF")
+    add_syst_hist(
+        results,
+        df,
+        name,
+        axes,
+        cols,
+        tensor_col,
+        helper_syst.tensor_axes,
+        **kwargs,
+    )
     return df
 
 
