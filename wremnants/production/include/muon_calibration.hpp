@@ -447,6 +447,18 @@ RVec<bool> filterRecoMuonsByGenTruth(RVec<bool> muonSelection,
   return res;
 }
 
+// vals[idx] for each index, the default value of T (0) where the index is not
+// valid (Muon_genPartIdx == -1 for unmatched muons)
+template <typename T>
+RVec<T> takeGenPartOrDefault(const RVec<T> &vals, const RVec<int> &idx) {
+  RVec<T> res(idx.size(), T{});
+  for (std::size_t i = 0; i < idx.size(); ++i) {
+    if (idx[i] >= 0 && idx[i] < static_cast<int>(vals.size()))
+      res[i] = vals[idx[i]];
+  }
+  return res;
+}
+
 // Index of the generator muon matched to each selected reco muon, under the
 // conditions of filterRecoMuonsByGenTruth (Muon_genPartIdx, stable muon,
 // prompt if requirePrompt), -1 where there is none; one entry per selected

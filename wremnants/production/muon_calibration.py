@@ -1539,6 +1539,7 @@ def define_matched_gen_muons_covMat(df, reco_sel="goodMuons"):
 
 
 # this returns the kinematic variables of a collection of GEN muons matching a subset of RECO muons
+# (0 for the RECO muons without a matched GEN particle)
 def define_matched_gen_muons_kinematics(
     df, reco_sel="goodMuons", kinematic_vars=["pt", "eta", "phi", "charge"]
 ):
@@ -1547,7 +1548,7 @@ def define_matched_gen_muons_kinematics(
             var = "pdgId"
         df = df.Define(
             f"{reco_sel}_gen{var.capitalize()}",
-            f"ROOT::VecOps::Take(GenPart_{var}, Muon_genPartIdx[{reco_sel}]);",
+            f"wrem::takeGenPartOrDefault(GenPart_{var}, ROOT::VecOps::RVec<int>(Muon_genPartIdx[{reco_sel}]));",
         )
         if var == "pdgId":
             df = df.Define(
