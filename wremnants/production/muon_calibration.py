@@ -1,3 +1,4 @@
+import functools
 import pickle
 import time
 from functools import reduce
@@ -49,12 +50,12 @@ def default_shift_smear_reweight_onnx(smearing=True):
     )
 
 
-def make_quantile_spline_response_helper(
+@functools.lru_cache
+def make_quantile_spline_response(
     filename=common.calib_filepaths["quantile_splines_file"], pix_only=False
 ):
-    """Per-muon response weights (dweightdscale, dweightdsigmasq) from the
-    quantile-spline model of the muon response, a drop-in for
-    wrem::SplinesDifferentialWeightsHelper.
+    """Quantile-spline model of the muon response (wrem::QuantileSplineResponse), built
+    once per (filename, pix_only) and shared read-only between the helpers that use it.
 
     The model file holds, per pixel class (muons with / without pixel hits),
     generated eta bin and charge, the spline coefficients of the quantile
@@ -103,7 +104,18 @@ def make_quantile_spline_response_helper(
         f"Muon response from quantile splines: {filename}"
         + (" (muons with pixel hits)" if pix_only else "")
     )
-    return ROOT.wrem.QuantileSplineDifferentialWeightsHelper(ROOT.std.move(response))
+    return ROOT.wrem.make_shared_quantile_spline_response(ROOT.std.move(response))
+
+
+def make_quantile_spline_response_helper(
+    filename=common.calib_filepaths["quantile_splines_file"], pix_only=False
+):
+    """Per-muon response weights (dweightdscale, dweightdsigmasq) from the
+    quantile-spline model of the muon response (make_quantile_spline_response), a
+    drop-in for wrem::SplinesDifferentialWeightsHelper."""
+    return ROOT.wrem.QuantileSplineDifferentialWeightsHelper(
+        make_quantile_spline_response(filename, pix_only)
+    )
 
 
 def make_response_weight_helper(args):
