@@ -5,6 +5,42 @@ narf.clingutils.Declare('#include "theoryTools.hpp"')
 
 logger = logging.child_logger(__name__)
 
+UPSILON_PDGIDS = {
+    "Upsilon1SToMuMu": 553,
+    "Upsilon2SToMuMu": 100553,
+    "Upsilon3SToMuMu": 200553,
+}
+
+
+def upsilon_pdgid(dataset_name):
+    return next(
+        (
+            pdgid
+            for prefix, pdgid in UPSILON_PDGIDS.items()
+            if dataset_name.startswith(prefix)
+        ),
+        None,
+    )
+
+
+def define_upsilon_prefsr_vars(df, target_pdgid):
+    if "upsilonPreFSR" in df.GetColumnNames():
+        logger.debug("Upsilon preFSR variables are already defined, do nothing here.")
+        return df
+
+    logger.info(f"Defining Upsilon preFSR variables for PDG ID {target_pdgid}")
+    df = df.Define(
+        "upsilonPreFSR",
+        f"wrem::upsilonPreFSR(GenPart_pdgId, GenPart_genPartIdxMother, "
+        f"GenPart_pt, GenPart_eta, GenPart_phi, GenPart_mass, GenPart_status, {target_pdgid})",
+    )
+    df = df.Define("massVgen", "upsilonPreFSR.mass")
+    df = df.Define("ptVgen", "upsilonPreFSR.pt")
+    df = df.Define("absYVgen", "upsilonPreFSR.absy")
+    df = df.DefinePerSample("chargeVgen", "0")
+    df = df.Define("csSineCosThetaPhigen", "upsilonPreFSR.cs")
+    return df
+
 
 def define_dressed_vars(df, mode, flavor="mu"):
     if "dressedGenV_mom4" in df.GetColumnNames():
@@ -280,6 +316,26 @@ def define_intermediate_gen_vars(df, label, statusMin, statusMax):
 # 3S1 onia whose leptons count as prompt in the onia samples (onia_as_prompt): J/psi, psi(2S),
 # Y(1S), Y(2S), Y(3S)
 onia_3S1_pdgIds = (443, 100443, 553, 100553, 200553)
+
+
+def define_onium_vars(df):
+    """Define oniumGenIdx, the index in GenPart of the 3S1 onium that decays to leptons in the
+    onia samples (-1 if there is none)."""
+    if "oniumGenIdx" in df.GetColumnNames():
+        return df
+
+    isOnium = " || ".join(f"id == {i}" for i in onia_3S1_pdgIds)
+    return df.Define(
+        "oniumGenIdx",
+        f"""for (std::size_t i = 0; i < GenPart_pdgId.size(); i++) {{
+            const int lep = std::abs(GenPart_pdgId[i]);
+            const int m = GenPart_genPartIdxMother[i];
+            if (GenPart_status[i] != 1 || lep < 11 || lep > 16 || m < 0) continue;
+            const int id = std::abs(GenPart_pdgId[m]);
+            if ({isOnium}) return m;
+        }}
+        return -1;""",
+    )
 
 
 def define_postfsr_vars(df, mode=None, onia_as_prompt=False):

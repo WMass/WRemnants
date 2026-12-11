@@ -1099,9 +1099,27 @@ def make_parser(parser=None, argv=None):
         "--logNormalQuarkonia",
         default=1.1,
         type=float,
-        help="Normalization uncertainty of each of the quarkonia -> mu mu processes "
-        "(Y(1S), Y(2S), Y(3S), J/psi, psi(2S)), uncorrelated between them. The samples "
-        "are normalised to the Pythia cross section. If 0 nothing is added",
+        help="Normalization uncertainty of each of the charmonium -> mu mu processes "
+        "(J/psi, psi(2S)), uncorrelated between them. If 0 nothing is added",
+    )
+    parser.add_argument(
+        "--logNormalUpsilon",
+        default=1.3,
+        type=float,
+        help="Normalization uncertainty of each of the Upsilon -> mu mu processes "
+        "(Y(1S), Y(2S), Y(3S)), uncorrelated between them. If 0 nothing is added",
+    )
+    parser.add_argument(
+        "--noUpsilonUnfoldedUnc",
+        action="store_true",
+        help="Disable propagating eigenvector uncertainties from nominal_upsilonUnfoldedHelicity_Corr on Y(1S,2S,3S)",
+    )
+    parser.add_argument(
+        "--logNormalQCD",
+        default=0.0,
+        type=float,
+        help="Normalization uncertainty of the QCD/nonprompt process (when included with --addQCDMC). "
+        "If 0 nothing is added",
     )
     # pseudodata
     parser.add_argument(
@@ -1693,7 +1711,10 @@ def setup(
                 [str(x[0].split(":")[0]) for x in args.presel] if args.presel else []
             ),
         )
-        if should_store_smoothing_params(args, fitvar):
+        if (
+            should_store_smoothing_params(args, fitvar)
+            and datagroups.fakeName in datagroups.groups
+        ):
             # The fakes are filled with a flat template ('none' histselector) and the
             # ABCD relation is solved in the fit itself. Derive the polynomial
             # coefficients of the extended ABCD regions here and ship them along with
@@ -2359,8 +2380,14 @@ def setup(
                 norm=norm,
             )
     # the components of the merged group Quarkonia (or the groups, if it is split)
-    for proc in ("Upsilon1S", "Upsilon2S", "Upsilon3S", "JPsi", "Psi2S"):
-        if not lowPU and args.logNormalQuarkonia != 0 and datagroups.hasProcess(proc):
+    for proc, norm in (
+        ("Upsilon1S", args.logNormalUpsilon),
+        ("Upsilon2S", args.logNormalUpsilon),
+        ("Upsilon3S", args.logNormalUpsilon),
+        ("JPsi", args.logNormalQuarkonia),
+        ("Psi2S", args.logNormalQuarkonia),
+    ):
+        if not lowPU and norm != 0 and datagroups.hasProcess(proc):
             datagroups.addNormSystematic(
                 name=f"CMS_{proc}",
                 processes=[proc],
@@ -2372,8 +2399,50 @@ def setup(
                     "expNoCalib",
                 ],
                 passToFakes=passSystToFakes,
-                norm=args.logNormalQuarkonia,
+                norm=norm,
             )
+    upsilon_procs_present = [
+        p for p in ("Upsilon1S", "Upsilon2S", "Upsilon3S") if datagroups.hasProcess(p)
+    ]
+    if not lowPU and not args.noUpsilonUnfoldedUnc and upsilon_procs_present:
+        ups_unf_hist = f"{datagroups.nominalName}_upsilonUnfoldedHelicity_Corr"
+        has_ups_unf_vars = False
+        for p in upsilon_procs_present:
+            for m in datagroups.processMembers(p):
+                out_m = datagroups.results.get(m.name, {}).get("output", {})
+                if ups_unf_hist in out_m:
+                    h_unf = out_m[ups_unf_hist].get()
+                    if "vars" in h_unf.axes.name and h_unf.axes["vars"].size > 1:
+                        has_ups_unf_vars = True
+                        break
+            if has_ups_unf_vars:
+                break
+        if has_ups_unf_vars:
+            datagroups.addSystematic(
+                "upsilonUnfoldedHelicity_Corr",
+                mirror=True,
+                groups=[
+                    "upsilon_unfolded",
+                    "CMS_Quarkonia",
+                    "experiment",
+                    "expNoLumi",
+                    "expNoCalib",
+                ],
+                systAxes=["vars"],
+                labelsByAxis=[""],
+                baseName="upsilonUnfolded_",
+                skipEntries=[{"vars": ["nominal"]}],
+                processes=upsilon_procs_present,
+                passToFakes=passSystToFakes,
+            )
+    if args.logNormalQCD != 0 and datagroups.hasProcess("QCD"):
+        datagroups.addNormSystematic(
+            name="CMS_QCD",
+            processes=["QCD"],
+            groups=["CMS_background", "experiment", "expNoLumi", "expNoCalib"],
+            passToFakes=False,
+            norm=args.logNormalQCD,
+        )
     if wmass:
         if args.logNormalWmunu != 0:
             datagroups.addNormSystematic(
@@ -3031,6 +3100,41 @@ def setup(
                             ],
                             scale=scale,
                         )
+            upsilon_procs_present = [
+                p
+                for p in ("Upsilon1S", "Upsilon2S", "Upsilon3S")
+                if datagroups.hasProcess(p)
+            ]
+            if (
+                upsilon_procs_present
+                and not getattr(args, "muonInsituEfficiency", False)
+                and datagroups.args_from_metadata("upsilonIsoSF") != "none"
+            ):
+                # Check if nominal_upsilonIsoSF exists in any Upsilon member output
+                ups_iso_hist = f"{datagroups.nominalName}_upsilonIsoSF"
+                has_ups_iso_hist = any(
+                    ups_iso_hist in datagroups.results[m.name]["output"]
+                    for p in upsilon_procs_present
+                    for m in datagroups.processMembers(p)
+                    if m.name in datagroups.results
+                )
+                if has_ups_iso_hist:
+                    datagroups.addSystematic(
+                        "upsilonIsoSF",
+                        mirror=False,
+                        groups=[
+                            "upsilon_iso_sf",
+                            "CMS_Quarkonia",
+                            "muon_eff_stat",
+                            *effCommonGroups,
+                        ],
+                        systAxes=["upsilonIsoEigen", "downUpVar"],
+                        labelsByAxis=["eigen", "downUpVar"],
+                        baseName="upsilonIsoSF_",
+                        processes=upsilon_procs_present,
+                        passToFakes=passSystToFakes,
+                    )
+
             if (
                 wmass and not datagroups.args_from_metadata("noVetoSF")
             ) or wlike_vetoValidation:

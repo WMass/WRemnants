@@ -273,6 +273,15 @@ def valid_ew_theory_corrections():
     return [m[1] for m in matches if m] + ["none"]
 
 
+def valid_upsilon_theory_corrections():
+    corr_files = glob.glob(common.data_dir + "TheoryCorrections/*CorrUpsilon1S.pkl.lz4")
+    matches = [
+        re.match(r"(^.*?)(?:_?CorrUpsilon1S)\.pkl\.lz4", os.path.basename(c))
+        for c in corr_files
+    ]
+    return sorted({m[1] for m in matches if m}) + ["none"]
+
+
 def massWeightNames(matches=None, proc="", exclude=[]):
     if isinstance(exclude, (int, float)):
         exclude = [

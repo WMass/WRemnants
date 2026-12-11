@@ -188,6 +188,27 @@ theory_corr_weight_map = {
 }
 
 
+# Corrections derived for specific sample families (e.g. Upsilon states).
+# If such a file exists for a generator, these samples use it instead of the
+# generic single-letter process label.
+sample_corr_labels = {
+    "Upsilon1SToMuMu": "Upsilon1S",
+    "Upsilon2SToMuMu": "Upsilon2S",
+    "Upsilon3SToMuMu": "Upsilon3S",
+}
+
+
+def sample_corr_label(proc):
+    return next(
+        (
+            label
+            for prefix, label in sample_corr_labels.items()
+            if proc.startswith(prefix)
+        ),
+        None,
+    )
+
+
 def load_corr_helpers(
     procs,
     generators,
@@ -204,16 +225,26 @@ def load_corr_helpers(
             else:
                 label = proc[0]
 
-            candidate_fnames = [
-                f"{base_dir}/{generator}_Corr{label}.pkl.lz4",
-                f"{base_dir}/{generator}Corr{label}.pkl.lz4",
+            labels = [label]
+            if (sample_label := sample_corr_label(proc)) is not None:
+                labels.insert(0, sample_label)
+            candidates = [
+                (lab, f)
+                for lab in labels
+                for f in (
+                    f"{base_dir}/{generator}_Corr{lab}.pkl.lz4",
+                    f"{base_dir}/{generator}Corr{lab}.pkl.lz4",
+                )
             ]
-            fname = next((f for f in candidate_fnames if os.path.isfile(f)), None)
-            if fname is None:
+            found = next(((lab, f) for lab, f in candidates if os.path.isfile(f)), None)
+            if found is None:
                 logger.warning(
-                    f"Did not find correction file {candidate_fnames[0]} for process {proc}, generator {generator}. No correction will be applied for this process!"
+                    f"Did not find correction file {base_dir}/{generator}_Corr{label}.pkl.lz4 for process {proc}, generator {generator}. No correction will be applied for this process!"
                 )
                 continue
+            label, fname = found
+            if label != labels[-1]:
+                logger.info(f"Using the {label} correction {fname} for process {proc}")
             logger.debug(f"Make theory correction helper for file: {fname}")
             corrh = load_corr_hist(
                 fname, label, get_corr_name(generator, minnlo_ratio=minnlo_ratio)
@@ -463,7 +494,11 @@ def define_theory_weights_and_corrs(
     if "LHEPart_status" in df.GetColumnNames():
         df = generator_level_definitions.define_lhe_vars(df)
 
-    if "powheg" not in dataset_name:
+    if (
+        upsilon_id := generator_level_definitions.upsilon_pdgid(dataset_name)
+    ) is not None:
+        df = generator_level_definitions.define_upsilon_prefsr_vars(df, upsilon_id)
+    elif "powheg" not in dataset_name:
         # no preFSR particles in powheg samples
         df = generator_level_definitions.define_prefsr_vars(df)
         if not dataset_name.startswith(("WtoNMuMass", "WtoMuNuSMEFT")):
@@ -498,11 +533,17 @@ def define_theory_weights_and_corrs(
         df = define_central_pdf_weight(
             df, dataset_name, args.pdfs[0] if len(args.pdfs) >= 1 else None
         )
+    upsilon_corr = getattr(args, "upsilonCorr", None)
+    dataset_theory_corrs = (
+        [upsilon_corr]
+        if dataset_name in samples.upsilon_procs and upsilon_corr not in (None, "none")
+        else args.theoryCorr
+    )
     df = define_theory_corr(
         df,
         dataset_name,
         helpers,
-        generators=args.theoryCorr,
+        generators=dataset_theory_corrs,
         modify_central_weight=not args.theoryCorrAltOnly,
     )
     df = define_ew_theory_corr(
