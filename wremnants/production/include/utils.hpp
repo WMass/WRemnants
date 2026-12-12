@@ -1145,13 +1145,14 @@ get_scaled_smeared_variable(const unsigned int run, const unsigned int lumi,
     // 0 is valid and equivalent to a dirac delta, negative should never happen
     return scaled_var;
   }
+  double width = (var != 0.0 or scale_width_when_smearing)
+                     ? std::abs(scaled_var * smear)
+                     : smear;
 
   std::seed_seq seq{std::size_t(run), std::size_t(lumi), std::size_t(event),
                     std::size_t(seed_modifier)};
   std::mt19937 rng(seq);
-  std::normal_distribution<double> dis(
-      scaled_var,
-      scale_width_when_smearing ? std::abs(scaled_var * smear) : smear);
+  std::normal_distribution<double> dis(scaled_var, width);
 
   if (force_angle_in_mpi_pi) {
     // deal with angle in -pi, pi
