@@ -1145,7 +1145,7 @@ get_scaled_smeared_variable(const unsigned int run, const unsigned int lumi,
     // 0 is valid and equivalent to a dirac delta, negative should never happen
     return scaled_var;
   }
-  double width = (var != 0.0 or scale_width_when_smearing)
+  double width = (var != 0.0 and scale_width_when_smearing)
                      ? std::abs(scaled_var * smear)
                      : smear;
 
