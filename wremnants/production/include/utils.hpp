@@ -1123,14 +1123,25 @@ get_scaled_smeared_variable(const unsigned int run, const unsigned int lumi,
                             const bool force_angle_in_mpi_pi = false,
                             const bool scale_width_when_smearing = true) {
 
-  // use scale=1.1 and smear=0.2 for 10% larger mean value and 20% resolution
-  // smearing
+  // Use scale=1.1 and smear=0.2 for 10% larger mean value and 20% resolution
+  // smearing.
+  // Scale must be strictly positive (this function is not supposed to
+  // change the sign of var, and a a scaling to zero is pointless).
+  // Smear must not be negative, but can be zero: however, the case smear < 0
+  // (a potential unsmearing, which is practically impossible) is still
+  // allowed as equivalent to smear = 0, for simplicity.
 
-  // variables like angles or eta can hit zero and thus get no smearing
-  // for those cases one should use scale_width_when_smearing = false
+  // Variables like angles or eta can hit zero and thus would get no smearing if
+  // null values are passed. In that case one should use
+  // scale_width_when_smearing = false
+
+  if (scale <= 0.0) {
+    throw std::runtime_error(
+        "In get_scaled_smeared_variable(): scale must be positive");
+  }
 
   double scaled_var = var * scale;
-  if (smear <= 0) {
+  if (smear <= 0.0) {
     // 0 is valid and equivalent to a dirac delta, negative should never happen
     return scaled_var;
   }
