@@ -36,7 +36,7 @@ template <typename T> bool printVar(const T &var) {
   return 1;
 }
 
-float pt_2(float pt1, float phi1, float pt2, float phi2) {
+TVector2 get_two_body_tvector2(float pt1, float phi1, float pt2, float phi2) {
 
   TVector2 p1 = TVector2();
   p1.SetMagPhi(pt1, phi1);
@@ -44,8 +44,19 @@ float pt_2(float pt1, float phi1, float pt2, float phi2) {
   TVector2 sum = TVector2();
   sum.SetMagPhi(pt2, phi2);
   sum = p1 + sum;
+  return sum;
+}
 
+float pt_2(float pt1, float phi1, float pt2, float phi2) {
+
+  const TVector2 sum = get_two_body_tvector2(pt1, phi1, pt2, phi2);
   return sum.Mod();
+}
+
+float phi_2(float pt1, float phi1, float pt2, float phi2) {
+
+  const TVector2 sum = get_two_body_tvector2(pt1, phi1, pt2, phi2);
+  return sum.Phi();
 }
 
 float mt_2(float pt1, float phi1, float pt2, float phi2) {
@@ -1113,28 +1124,46 @@ double get_differential_norm_weight(const double var_value,
   return weight_list[idx];
 }
 
-double get_scaled_smeared_variable(const unsigned int run,
-                                   const unsigned int lumi,
-                                   const unsigned long long event,
-                                   const double var, const double scale = 1.0,
-                                   const double smear = 0.1,
-                                   const unsigned int seed_modifier = 0,
-                                   const bool is_phi_angle = false) {
+double
+get_scaled_smeared_variable(const unsigned int run, const unsigned int lumi,
+                            const unsigned long long event, const double var,
+                            const double scale = 1.0, const double smear = 0.1,
+                            const unsigned int seed_modifier = 0,
+                            const bool force_angle_in_mpi_pi = false,
+                            const bool scale_width_when_smearing = true) {
 
-  // use scale=1.1 and smear=0.2 for 10% larger mean value and 20% resolution
-  // smearing
+  // Use scale=1.1 and smear=0.2 for 10% larger mean value and 20% resolution
+  // smearing.
+  // Scale must be strictly positive (this function is not supposed to
+  // change the sign of var, and a a scaling to zero is pointless).
+  // Smear must not be negative, but can be zero: however, the case smear < 0
+  // (a potential unsmearing, which is practically impossible) is still
+  // allowed as equivalent to smear = 0, for simplicity.
+
+  // Variables like angles or eta can hit zero and thus would get no smearing if
+  // null values are passed. In that case one should use
+  // scale_width_when_smearing = false
+
+  if (scale <= 0.0) {
+    throw std::runtime_error(
+        "In get_scaled_smeared_variable(): scale must be positive");
+  }
+
   double scaled_var = var * scale;
-  if (smear <= 0) {
+  if (smear <= 0.0) {
     // 0 is valid and equivalent to a dirac delta, negative should never happen
     return scaled_var;
   }
+  double width = (var != 0.0 and scale_width_when_smearing)
+                     ? std::abs(scaled_var * smear)
+                     : smear;
 
   std::seed_seq seq{std::size_t(run), std::size_t(lumi), std::size_t(event),
                     std::size_t(seed_modifier)};
   std::mt19937 rng(seq);
-  std::normal_distribution<double> dis(scaled_var,
-                                       std::abs(scaled_var * smear));
-  if (is_phi_angle) {
+  std::normal_distribution<double> dis(scaled_var, width);
+
+  if (force_angle_in_mpi_pi) {
     // deal with angle in -pi, pi
     double phi = dis(rng);
     return std::atan2(std::sin(phi), std::cos(phi));
