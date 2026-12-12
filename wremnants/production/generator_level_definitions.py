@@ -358,7 +358,7 @@ def define_postfsr_vars(df, mode=None, onia_as_prompt=False):
                 "postfsrLep_mass",
                 "isEvenEvent ? wrem::get_pdgid_mass(GenPart_pdgId[postfsrLep][postfsrLep_idx]) : wrem::get_pdgid_mass(GenPart_pdgId[postfsrAntiLep][postfsrAntiLep_idx])",
             )
-            df = df.Define("postfsrLep_charge", "isEvenEvent ? 1 : -1")
+            df = df.Define("postfsrLep_charge", "isEvenEvent ? -1 : 1")
 
             df = df.Define(
                 "postfsrOtherLep_pt",
