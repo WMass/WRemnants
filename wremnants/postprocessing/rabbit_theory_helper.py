@@ -519,6 +519,21 @@ class TheoryHelper(object):
                 )
 
     def add_helicity_shower_kt_uncertainty(self):
+        hist_name = f"{self.datagroups.nominalName}_qcdScaleByHelicity"
+        processes_expanded = self.datagroups.expandProcesses(["single_v_samples"])
+        has_hist = any(
+            hist_name in self.datagroups.results[member.name]["output"]
+            for proc in processes_expanded
+            for member in self.datagroups.processMembers(proc)
+            if member.name in self.datagroups.results
+            and "output" in self.datagroups.results[member.name]
+        )
+        if not has_hist:
+            logger.info(
+                f"Skip helicity_shower_kt systematic: histogram '{hist_name}' is not available"
+            )
+            return
+
         # select the proper variation and project over gen pt unless it is one of the fit variables
         if "ptVgen" in self.datagroups.fit_axes:
             op = lambda h: h[{self.syst_ax: ["pythia_shower_kt"]}]

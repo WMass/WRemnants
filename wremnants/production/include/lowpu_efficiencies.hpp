@@ -9,7 +9,7 @@
 namespace wrem {
 
 // Muon SF
-TFile *_leptonSF = new TFile("wremnants-data/data/lowPU/efficiencies/"
+TFile *_leptonSF = new TFile("wremnants-data/data/muonSF/"
                              "2021-10-22_allSFs_nodz_dxybs_lowPU.root",
                              "READ");
 TH2 *lepSF_mu_iso = (TH2F *)(_leptonSF->Get(
