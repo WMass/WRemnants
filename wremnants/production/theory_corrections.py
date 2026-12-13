@@ -1,5 +1,6 @@
 import os
 import pickle
+import re
 
 import h5py
 import hist
@@ -20,19 +21,23 @@ from wums import logging
 logger = logging.child_logger(__name__)
 
 
+def _checked_index_expr(expr):
+    return re.sub(r"\[(\d+)\]", r".at(\1)", expr)
+
+
 def expand_pdf_entries(pdf, alphas=False, renorm=False):
     info = theory_utils.pdfMap[pdf]
     first_entry = info.get("first_entry", 0)
     pdfBranch = info["branch"]
     if alphas:
-        vals = info["alphas"]
+        vals = [_checked_index_expr(x) for x in info["alphas"]]
     else:
         last_entry = first_entry + info["entries"]
-        vals = [info["branch"] + f"[{i}]" for i in range(first_entry, last_entry)]
+        vals = [f"{pdfBranch}.at({i})" for i in range(first_entry, last_entry)]
 
     if renorm:
         vals = [
-            f"std::clamp<float>({x}/{vals[0]}*{pdfBranch}[{first_entry}], -theory_weight_truncate, theory_weight_truncate)"
+            f"std::clamp<float>({x}/{vals[0]}*{pdfBranch}.at({first_entry}), -theory_weight_truncate, theory_weight_truncate)"
             for x in vals
         ]
     else:
@@ -199,6 +204,12 @@ def load_corr_helpers(
     for proc in procs:
         corr_helpers[proc] = {}
         for i, generator in enumerate(generators):
+            if samples.is_bsm(proc) and generator in theory_corr_weight_map:
+                logger.warning(
+                    f"Skipping theory correction {generator} for BSM process {proc} "
+                    "(requires MiNNLO LHEPdfWeight branches)"
+                )
+                continue
             if proc.startswith("WtoNMu") and i == 0:
                 label = "BSM"
             else:
@@ -395,7 +406,7 @@ def define_pdf_columns(df, dataset_name, pdfs, noAltUnc):
                 f"Eigen::TensorFixedSize<double, Eigen::Sizes<{len(pdfInfo['alphas'])}>> res; "
                 + " ".join(
                     [
-                        f"res({i}) = nominal_weight/central_pdf_weight*{p};"
+                        f"res({i}) = nominal_weight/central_pdf_weight*{_checked_index_expr(p)};"
                         for i, p in enumerate(pdfInfo["alphas"])
                     ]
                 )
@@ -453,7 +464,7 @@ def define_central_pdf_weight(df, dataset_name, pdf):
     first_entry = pdfInfo.get("first_entry", 0)
     return df.Define(
         "central_pdf_weight",
-        f"std::clamp<float>({pdfBranch}[{first_entry}], -theory_weight_truncate, theory_weight_truncate)",
+        f"std::clamp<float>({pdfBranch}.at({first_entry}), -theory_weight_truncate, theory_weight_truncate)",
     )
 
 
@@ -466,7 +477,7 @@ def define_theory_weights_and_corrs(
     if "powheg" not in dataset_name:
         # no preFSR particles in powheg samples
         df = generator_level_definitions.define_prefsr_vars(df)
-        if not dataset_name.startswith(("WtoNMuMass", "WtoMuNuSMEFT")):
+        if not samples.is_bsm(dataset_name):
             # no intermediate bosons in some events in madgraph samples
             logger.debug(f"Define intermediate gen variables for {dataset_name}")
             df = generator_level_definitions.define_intermediate_gen_vars(
@@ -514,7 +525,7 @@ def define_theory_weights_and_corrs(
     )
 
     if args.highptscales:
-        df = df.Define("extra_weight", "MEParamWeightAltSet3[0]")
+        df = df.Define("extra_weight", "MEParamWeightAltSet3.at(0)")
     df = define_nominal_weight(df)
     df = define_pdf_columns(df, dataset_name, args.pdfs, args.altPdfOnlyCentral)
     df = define_breit_wigner_weights(df, dataset_name)

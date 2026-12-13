@@ -125,6 +125,13 @@ wprocs_bsm = [
     "WtoMuNuSMEFT_2016PostVFP",
 ]
 
+
+def is_bsm(dataset_name):
+    return dataset_name in wprocs_bsm or dataset_name.startswith(
+        ("WtoNMu", "WtoMuNuSMEFT")
+    )
+
+
 ## Samples with sqrt{S} = 5020GeV
 wprocs_emu_minnlo_2017G = [
     "Wplusmunu_2017G",

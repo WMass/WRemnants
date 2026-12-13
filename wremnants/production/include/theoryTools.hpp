@@ -176,6 +176,11 @@ scale_tensor_t makeScaleTensor(const Vec_f &scale_weights, double thres) {
   // ordering of the tensor axes are mur, muf with elements ordered
   // 0.5, 1.0, 2.0 clip large weights when filling
 
+  if (scale_weights.size() < 9) {
+    throw std::out_of_range(
+        "makeScaleTensor: expected at least 9 LHEScaleWeight entries, got " +
+        std::to_string(scale_weights.size()));
+  }
   scale_tensor_t res;
   res(0, 0) =
       std::clamp<double>(scale_weights[0], -thres, thres); // mur=0.5 muf=0.5;
