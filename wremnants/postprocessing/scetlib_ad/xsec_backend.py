@@ -224,6 +224,23 @@ def _load_with_raw_rules(cls, cache_path, rules_path, sing, nons):
     return fn
 
 
+def _drop_second_order(fn):
+    """Make ``fn`` return zero Hessian-vector products (Gauss-Newton).
+
+    Values and the Jacobian are untouched, so a loss gradient through ``fn``
+    stays exact; a loss Hessian loses the term sum_n u_n d2sigma_n/dp dp'.
+    With the hoisted full-Hessian path off, ``hvp`` is the only second-order
+    payload the TF bridge reads.
+    """
+    shape = (fn.n_points, fn.n_params)
+
+    def hvp(params, v):
+        return np.zeros(shape, dtype=np.float64)
+
+    fn.hvp = hvp
+    fn.hoist_second_order = False
+
+
 def config_as_dict(conf):
     """A SCETlib runcard as ``{section: {key: str}}``.
 
@@ -438,6 +455,10 @@ class ScetlibADXsec:
         Degree of the fixed-order muF polynomial, or ``None`` for SCETlib's
         default. ``0`` switches it off, removing the kappa_F response; the
         safety check is ``SCETlibADParamModel._check_fo_muf_poly``.
+    gauss_newton
+        Zero the Hessian-vector products of :attr:`tf_fn`, so a Hessian taken
+        through it is the Gauss-Newton one. Values, the Jacobian and
+        :meth:`hessian` stay exact. For minimisation only.
     """
 
     @staticmethod
@@ -452,7 +473,9 @@ class ScetlibADXsec:
                 return None
             return [str(n) for n in z["names"]]
 
-    def __init__(self, conf_path, cache_path, threads=0, fo_muf_poly=None):
+    def __init__(
+        self, conf_path, cache_path, threads=0, fo_muf_poly=None, gauss_newton=False
+    ):
         ScetlibCachedXsecTF = _import_cached_xsec()
         self.conf_path = os.path.abspath(conf_path)
         self.cache_path = os.path.abspath(cache_path)
@@ -510,6 +533,10 @@ class ScetlibADXsec:
             f"({len(self._fn._points)} bins, n_eig={n_eig})",
             flush=True,
         )
+
+        self.gauss_newton = bool(gauss_newton)
+        if self.gauss_newton:
+            _drop_second_order(self._fn)
 
         self.param_names = list(self._fn.param_names)
         self.n_params = len(self.param_names)

@@ -131,6 +131,35 @@ _CONFLICTS = (
 )
 
 
+# rabbit_fit.py / rabbit_limit.py options refused with gauss_newton=1: each
+# reads a Hessian of the loss, or runs fits beyond the main minimisation.
+_GAUSS_NEWTON_REFUSED = (
+    "doImpacts",
+    "globalImpacts",
+    "gaussianGlobalImpacts",
+    "nonProfiledImpacts",
+    "asymImpacts",
+    "globalAsymImpacts",
+    "computeHistErrors",
+    "computeHistErrorsPerProcess",
+    "computeHistCov",
+    "computeHistImpacts",
+    "computeHistGaussianImpacts",
+    "computeVariations",
+    "computeSaturatedProjectionTests",
+    "scan",
+    "scan2D",
+    "contourScan",
+    "contourScan2D",
+    "significance",
+    "lCurveScan",
+    "lCurveOptimize",
+    "forceLinear",
+    "diagnostics",
+    "asymptoticLimits",
+)
+
+
 def _as_name_tuple(value):
     """Spec tokens arrive as strings; accept ``a,b`` as well as a real tuple."""
     if value is None:
@@ -213,6 +242,7 @@ class SCETlibADParamModel(ParamModel):
         scale_envelope_points=3,
         fo_muf_poly=None,
         qed_nuisances=None,
+        gauss_newton=False,
         **kwargs,
     ):
         """
@@ -300,6 +330,16 @@ class SCETlibADParamModel(ParamModel):
             SCETlib's default. ``0`` skips building it, which makes the first
             evaluation much faster but removes the kappa_F derivative;
             ``_check_fo_muf_poly`` refuses the configurations that need it.
+        gauss_newton
+            Gauss-Newton minimisation: SCETlib's second derivatives are taken
+            as zero, which removes its Hessian-vector products, the bulk of
+            the minimisation time. The gradient is exact, so the fit stops at
+            a stationary point of the exact likelihood, which can be a
+            different local minimum than the default finds. Every Hessian is
+            wrong with it, so rabbit must only minimise (``--noHessian
+            --noEDM``, see ``_require_minimisation_only``); take the covariance
+            and impacts from a second call without the token,
+            ``--externalPostfit <this call's result> --noFit``. Default off.
         """
         self.indata = indata
         if cache is None or conf is None:
@@ -308,12 +348,26 @@ class SCETlibADParamModel(ParamModel):
                 "conf=<runcard>.conf spec tokens."
             )
         self._require_no_xla(kwargs)
+        if gauss_newton:
+            self._require_minimisation_only(kwargs)
+            print(
+                "[SCETlibADParamModel] gauss_newton: SCETlib's second "
+                "derivatives are taken as zero. Minimisation only; no Hessian "
+                "of this call is the likelihood's.",
+                flush=True,
+            )
 
         self._response_group = str(response_group)
         self.gen_level = bool(gen_level)
 
         # ---- Backend: rebuild the calculation and load the cache.
-        self.core = ScetlibADXsec(conf, cache, threads=threads, fo_muf_poly=fo_muf_poly)
+        self.core = ScetlibADXsec(
+            conf,
+            cache,
+            threads=threads,
+            fo_muf_poly=fo_muf_poly,
+            gauss_newton=gauss_newton,
+        )
         self.scetlib_names = list(self.core.param_names)
         self.rabbit_names = [adp.rabbit_name(n) for n in self.scetlib_names]
         # ---- The anchor: the point the prediction is a ratio to, taken from
@@ -422,6 +476,34 @@ class SCETlibADParamModel(ParamModel):
             "SCETlibADParamModel calls into SCETlib through tf.py_function, "
             "which XLA cannot compile. Re-run with --jitCompile off "
             f"(got --jitCompile {opt}" + (", dense input)." if not sparse else ").")
+        )
+
+    @staticmethod
+    def _require_minimisation_only(kwargs):
+        """Refuse ``gauss_newton`` unless rabbit only minimises.
+
+        With SCETlib's second derivatives dropped, every Hessian of the loss
+        is the Gauss-Newton one: a covariance, EDM, impact or histogram error
+        computed in the same call would be wrong with nothing to show for it.
+        ``kwargs`` are rabbit's command-line options; a caller that passes
+        none is refused as well.
+        """
+        missing = [f"--{k}" for k in ("noHessian", "noEDM") if not kwargs.get(k)]
+        refused = [
+            f"--{k}"
+            for k in _GAUSS_NEWTON_REFUSED
+            if kwargs.get(k) is not None and kwargs.get(k) is not False
+        ]
+        if not missing and not refused:
+            return
+        raise ValueError(
+            "SCETlibADParamModel: gauss_newton=1 takes SCETlib's second "
+            "derivatives as zero, which is valid for the minimisation only. "
+            + (f"It needs {' and '.join(missing)}. " if missing else "")
+            + (f"It cannot run with {', '.join(refused)}. " if refused else "")
+            + "Compute the covariance, impacts and histogram errors in a second "
+            "call without gauss_newton, from this call's result: "
+            "--externalPostfit <result> --noFit."
         )
 
     def _resolve_qed_steps(self, qed_nuisances):
