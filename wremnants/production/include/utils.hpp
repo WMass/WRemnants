@@ -1126,14 +1126,18 @@ get_scaled_smeared_variable(const unsigned int run, const unsigned int lumi,
   // Use scale=1.1 and smear=0.2 for 10% larger mean value and 20% resolution
   // smearing.
   // Scale must be strictly positive (this function is not supposed to
-  // change the sign of var, and a a scaling to zero is pointless).
-  // Smear must not be negative, but can be zero: however, the case smear < 0
-  // (a potential unsmearing, which is practically impossible) is still
-  // allowed as equivalent to smear = 0, for simplicity.
+  // change the sign of var, and a scaling to zero is pointless).
+  // A non-positive value of smear results in just scaling var and return.
 
-  // Variables like angles or eta can hit zero and thus would get no smearing if
-  // null values are passed. In that case one should use
-  // scale_width_when_smearing = false
+  // scale_width_when_smearing = false should be used when the smearing
+  // width should not be proportional to the scaled value (possible cases
+  // include angles or pseudorapidity).
+
+  // Special case: when var == 0, the smearing uses a width equal to smear
+  // to prevent the width from taking an invalid value of zero
+  // (this can happen for variables representing angles or pseudorapidity,
+  // for which scale_width_when_smearing is already supposed to be set to
+  // false, so that the special case is consistent with the intended usage).
 
   if (scale <= 0.0) {
     throw std::runtime_error(
