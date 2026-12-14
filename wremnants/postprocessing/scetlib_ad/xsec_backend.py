@@ -18,6 +18,7 @@ LD_LIBRARY_PATH, stack limit); LHAPDF and the beamfunc grids must be reachable.
 """
 
 import configparser
+import contextlib
 import os
 import time
 
@@ -224,21 +225,42 @@ def _load_with_raw_rules(cls, cache_path, rules_path, sing, nons):
     return fn
 
 
-def _drop_second_order(fn):
-    """Make ``fn`` return zero Hessian-vector products (Gauss-Newton).
+def _install_second_order_switch(fn):
+    """Give ``fn`` the run-time switch ``second_order_enabled`` if its
+    ``scetlib_tf`` has none (scetlib-cms before the switch was added there).
 
-    Values and the Jacobian are untouched, so a loss gradient through ``fn``
-    stays exact; a loss Hessian loses the term sum_n u_n d2sigma_n/dp dp'.
-    With the hoisted full-Hessian path off, ``hvp`` is the only second-order
-    payload the TF bridge reads.
+    With the switch off, the tape's second-order payloads take SCETlib's own
+    Hessian as zero; values, the Jacobian, ``hessian()`` and ``hvp()`` are
+    untouched. scetlib_tf's own switch does exactly this; for an older build
+    the same is done here by wrapping, on this instance, the payload helper
+    that reads the HVP memo (``_hvp_memo``, or ``hvp`` where there is no memo)
+    and the hoisted ``u^T H`` payload ``_uh_py``. The check sits above the
+    memo: an off call neither reads nor writes it, so no zero is memoised and
+    an exact Hessian at the same point afterwards is exact.
     """
-    shape = (fn.n_points, fn.n_params)
+    if hasattr(type(fn), "second_order_enabled"):
+        return  # native switch
+    fn.second_order_enabled = True
+    shape_hvp = (fn.n_points, fn.n_params)
+    shape_uh = (fn.n_params, fn.n_params)
+    name = "_hvp_memo" if hasattr(fn, "_hvp_memo") else "hvp"
+    inner = getattr(fn, name)
 
-    def hvp(params, v):
-        return np.zeros(shape, dtype=np.float64)
+    def hvp_switched(p, v):
+        if not fn.second_order_enabled:
+            return np.zeros(shape_hvp, dtype=np.float64)
+        return inner(p, v)
 
-    fn.hvp = hvp
-    fn.hoist_second_order = False
+    setattr(fn, name, hvp_switched)
+    if hasattr(fn, "_uh_py"):
+        uh = fn._uh_py
+
+        def uh_switched(p, u):
+            if not fn.second_order_enabled:
+                return np.zeros(shape_uh, dtype=np.float64)
+            return uh(p, u)
+
+        fn._uh_py = uh_switched
 
 
 def config_as_dict(conf):
@@ -455,10 +477,10 @@ class ScetlibADXsec:
         Degree of the fixed-order muF polynomial, or ``None`` for SCETlib's
         default. ``0`` switches it off, removing the kappa_F response; the
         safety check is ``SCETlibADParamModel._check_fo_muf_poly``.
-    gauss_newton
-        Zero the Hessian-vector products of :attr:`tf_fn`, so a Hessian taken
-        through it is the Gauss-Newton one. Values, the Jacobian and
-        :meth:`hessian` stay exact. For minimisation only.
+
+    The second derivatives :attr:`tf_fn` hands the tape can be switched off at
+    run time with :meth:`second_order`, for a minimiser's approximate
+    curvature; values, the Jacobian and :meth:`hessian` are never affected.
     """
 
     @staticmethod
@@ -473,9 +495,7 @@ class ScetlibADXsec:
                 return None
             return [str(n) for n in z["names"]]
 
-    def __init__(
-        self, conf_path, cache_path, threads=0, fo_muf_poly=None, gauss_newton=False
-    ):
+    def __init__(self, conf_path, cache_path, threads=0, fo_muf_poly=None):
         ScetlibCachedXsecTF = _import_cached_xsec()
         self.conf_path = os.path.abspath(conf_path)
         self.cache_path = os.path.abspath(cache_path)
@@ -534,9 +554,7 @@ class ScetlibADXsec:
             flush=True,
         )
 
-        self.gauss_newton = bool(gauss_newton)
-        if self.gauss_newton:
-            _drop_second_order(self._fn)
+        _install_second_order_switch(self._fn)
 
         self.param_names = list(self._fn.param_names)
         self.n_params = len(self.param_names)
@@ -556,6 +574,26 @@ class ScetlibADXsec:
         full parameter vector (nested ``tf.custom_gradient`` wrappers that call
         back into C++). The param model's prediction is built on it."""
         return self._fn
+
+    @contextlib.contextmanager
+    def second_order(self, enabled):
+        """Context manager: switch the second derivatives :attr:`tf_fn` hands
+        the tape on or off, and restore the previous state on exit.
+
+        Off, a loss Hessian (or HVP) taken through :attr:`tf_fn` drops
+        ``sum_n u_n d2sigma_n/dp dp'`` and keeps everything else; values and
+        first derivatives are unchanged. Read at run time, so functions
+        already traced follow it. The state lives on the loaded function, which
+        :meth:`__deepcopy__` shares, so every copy of the param model sees it:
+        hence restore-on-exit, never a sticky setting.
+        """
+        fn = self._fn
+        prev = fn.second_order_enabled
+        fn.second_order_enabled = bool(enabled)
+        try:
+            yield
+        finally:
+            fn.second_order_enabled = prev
 
     def values_and_jacobian(self, p):
         """(values (N,), jacobian (N, P)) at parameter vector ``p``."""
