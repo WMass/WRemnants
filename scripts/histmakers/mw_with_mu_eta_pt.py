@@ -5,6 +5,7 @@ from wums import logging
 
 analysis_label = common.analysis_label(os.path.basename(__file__))
 parser, initargs = parsing.common_parser(analysis_label)
+parsing.add_muon_response_folded_args(parser)
 
 import math
 

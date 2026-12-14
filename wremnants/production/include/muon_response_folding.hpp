@@ -647,6 +647,8 @@ public:
         } else if (r_mlo[1] >= x_hi) {
           x_hi = std::min(x_hi, r_mlo[0]);
         } else if (double(recPt[l]) <= r_mlo[0]) {
+          // Straddling the low-mass dip: keep the connected component of
+          // mll >= mass_min_ containing recPt[l] (upper branch if inside dip).
           x_hi = std::min(x_hi, r_mlo[0]);
         } else {
           x_lo = std::max(x_lo, r_mlo[1]);
