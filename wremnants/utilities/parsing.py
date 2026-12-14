@@ -483,6 +483,23 @@ def common_parser(analysis_label=""):
             'legacy' the cubic splines of the response CDF (TFLite model)""",
         )
         parser.add_argument(
+            "--muonResponseFolded",
+            action="store_true",
+            help="In addition to the muon resolution and scale variations from point weights, book "
+            "their folded templates (point-weight histogram names with '_responseWeights' replaced "
+            "by '_folded') from the quantile-spline response model via generalized 1D variable "
+            "mapping (needs '--muonScaleVariation smearingWeightsSplines' and "
+            "'--muonResponseSplines quantile')",
+        )
+        parser.add_argument(
+            "--muonResponseFoldedPWindowFloor",
+            type=float,
+            default=0.05,
+            help="Floor of the probability to fall inside the acceptance window in the "
+            "inverse-probability weight of the folded templates; 0 or a negative value disables "
+            "the weighting",
+        )
+        parser.add_argument(
             "--dummyMuScaleVar",
             action="store_true",
             help="Use a dummy 1e-4 variation on the muon scale instead of reading from the calibration file",

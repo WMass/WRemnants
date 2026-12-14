@@ -59,23 +59,6 @@ parser.add_argument(
     help="Save yields vs eta-pt-ut-passMT-passIso-passTrigger to derive 3D efficiencies for MC isolation and trigger (can run also with --onlyMainHistograms)",
 )
 parser.add_argument(
-    "--muonResponseFolded",
-    action="store_true",
-    help="In addition to the muon resolution and scale variations from point weights, book "
-    "their folded templates (point-weight histogram names with '_responseWeights' replaced "
-    "by '_folded') from the quantile-spline response model: the expected weight of a muon "
-    "reconstructed in a bin, from the folded change of the bin probabilities of the selected "
-    "muons, applied to the realised muons (needs '--muonScaleVariation smearingWeightsSplines' "
-    "and '--muonResponseSplines quantile')",
-)
-parser.add_argument(
-    "--muonResponseFoldedPWindowFloor",
-    type=float,
-    default=0.05,
-    help="Floor of the probability to fall inside the pT range in the inverse-probability "
-    "weight of the folded templates; 0 or a negative value disables the weighting",
-)
-parser.add_argument(
     "--onlyTheorySyst",
     action="store_true",
     help="Keep only theory systematic variations, mainly for tests",
@@ -702,16 +685,16 @@ bias_helper = (
 folded_response_helpers = (
     muon_calibration.make_folded_response_helpers(
         diff_weights_helper,
-        axis_pt,
         resolution_helper=smearing_uncertainty_helper,
         scale_helpers={
-            "nominal_muonScaleSyst_responseWeights": jpsi_crctn_data_unc_helper,
-            "nominal_muonScaleClosSyst_responseWeights": closure_unc_helper,
-            "nominal_muonScaleClosASyst_responseWeights": closure_unc_helper_A,
-            "nominal_muonScaleClosMSyst_responseWeights": closure_unc_helper_M,
+            "muonScaleSyst_responseWeights": jpsi_crctn_data_unc_helper,
+            "muonScaleClosSyst_responseWeights": closure_unc_helper,
+            "muonScaleClosASyst_responseWeights": closure_unc_helper_A,
+            "muonScaleClosMSyst_responseWeights": closure_unc_helper_M,
         },
         ipw=args.muonResponseFoldedPWindowFloor > 0,
         pwindow_floor=max(args.muonResponseFoldedPWindowFloor, 0.0),
+        n_legs=1,
     )
     if args.muonResponseFolded
     else None
@@ -2652,6 +2635,9 @@ def build_graph(df, dataset):
                     results,
                     folded_response_helpers,
                     reco_sel_GF,
+                    pt_range=(args.pt[1], args.pt[2]),
+                    mtw_min=mtw_min,
+                    iso_thresh=args.isolationThreshold,
                     storage_type=storage_type,
                 )
                 if args.validationHists:

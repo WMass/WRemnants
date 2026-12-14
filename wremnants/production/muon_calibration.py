@@ -644,25 +644,52 @@ def add_resolution_uncertainty(
     return df
 
 
-FOLDED_NOMINAL = "nominal_muonResponseFolded_nominal"
-FOLDED_MATCHED = "nominal_muonResponseFolded_matched"
+FOLDED_NOMINAL_SUFFIX = "muonResponseFolded_nominal"
+FOLDED_MATCHED_SUFFIX = "muonResponseFolded_matched"
+FOLDED_NOMINAL = f"nominal_{FOLDED_NOMINAL_SUFFIX}"
+FOLDED_MATCHED = f"nominal_{FOLDED_MATCHED_SUFFIX}"
+
+_W_FOLDED_AXIS_KINDS = {
+    "pt": 0,  # FoldedWAxisKind::PT
+    "mt": 1,  # FoldedWAxisKind::MT
+    "relIso": 2,  # FoldedWAxisKind::RELISO
+    "passMT": 3,  # FoldedWAxisKind::PASSMT
+    "passIso": 4,  # FoldedWAxisKind::PASSISO
+}
+
+_Z_FOLDED_AXIS_KINDS = {
+    "mll": 0,  # FoldedZAxisKind::MLL
+    "ptll": 1,  # FoldedZAxisKind::PTLL
+    "yll": 2,  # FoldedZAxisKind::YLL
+    "absYll": 3,  # FoldedZAxisKind::ABSYLL
+    "firstMuons_pt0": 4,  # FoldedZAxisKind::PT_FIRST
+    "secondMuons_pt0": 5,  # FoldedZAxisKind::PT_SECOND
+    "trigMuons_pt0": 4,  # FoldedZAxisKind::PT_FIRST
+    "nonTrigMuons_pt0": 5,  # FoldedZAxisKind::PT_SECOND
+    "ptMinus": 6,  # FoldedZAxisKind::PT_MINUS
+    "ptPlus": 7,  # FoldedZAxisKind::PT_PLUS
+}
 
 
 class FoldedResponseHelpers:
-    """Helpers of the folded muon response templates (muon_response_folding.hpp): the response
-    model evaluated once per muon at the edges of the reconstructed-pT axis, the folded nominal,
-    and one folded helper per variation family. A family is
-    (point-weight histogram name, folded histogram name, helper, tensor axes of the point-weight
-    histogram, mirrored); mirrored families (scale) have a trailing downUpVar axis whose down
-    entry is the mirror image of the folded up change."""
+    """Helpers of the generalized folded muon response templates (muon_response_folding.hpp):
+    shared quantile-spline response model, FoldedNominalHelper, and one folded helper per
+    variation family. Family names are stored without a channel prefix (e.g.
+    'muonResolutionSyst_responseWeights' -> 'muonResolutionSyst_folded'); mirrored families
+    (scale) have a trailing downUpVar axis whose down entry is the mirror image of the folded
+    up change."""
 
-    def __init__(self, edges, nominal, axis_pt):
-        self.edges = edges
+    def __init__(self, response_helper, nominal, ipw, pwindow_floor, n_legs=1):
+        self.response_helper = response_helper
         self.nominal = nominal
-        self.axis_pt = axis_pt
+        self.ipw = bool(ipw)
+        self.pwindow_floor = float(pwindow_floor)
+        self.n_legs = int(n_legs)
         self.families = []
 
     def add_family(self, point_name, helper, tensor_axes, mirrored):
+        if point_name.startswith("nominal_"):
+            point_name = point_name[len("nominal_") :]
         if not point_name.endswith("_responseWeights"):
             raise ValueError(f"unexpected point-weight histogram name {point_name}")
         folded_name = point_name[: -len("_responseWeights")] + "_folded"
@@ -671,18 +698,18 @@ class FoldedResponseHelpers:
 
 def make_folded_response_helpers(
     response_helper,
-    axis_pt,
     resolution_helper=None,
     scale_helpers={},
     ipw=True,
     pwindow_floor=0.05,
+    n_legs=1,
 ):
     """FoldedResponseHelpers for the quantile-spline response model of `response_helper`
-    (wrem::QuantileSplineDifferentialWeightsHelper, shared read-only) on the reconstructed-pT
-    axis `axis_pt`, with the resolution variations of `resolution_helper`
-    (wrem::SmearingUncertaintyHelperParametrized) and the scale variations of `scale_helpers`
-    ({point-weight histogram name: wrem::JpsiCorrectionsUncHelperSplines}). With ipw, each muon
-    is divided by its probability to fall inside the pT range, floored at pwindow_floor.
+    (wrem::QuantileSplineDifferentialWeightsHelper, shared read-only), with the resolution
+    variations of `resolution_helper` (wrem::SmearingUncertaintyHelperParametrized) and the
+    scale variations of `scale_helpers` ({point-weight histogram name:
+    wrem::JpsiCorrectionsUncHelperSplines}). With ipw, each contributing muon leg is divided
+    by its probability to fall inside the acceptance window, floored at pwindow_floor.
     """
     if (
         type(response_helper).__cpp_name__
@@ -692,16 +719,12 @@ def make_folded_response_helpers(
             "The folded templates need the quantile-spline response model "
             "(--muonResponseSplines quantile)"
         )
-    npt = axis_pt.size
-    edges = ROOT.std.vector["double"](
-        np.asarray(axis_pt.edges, dtype=np.float64).tolist()
-    )
     res = FoldedResponseHelpers(
-        ROOT.wrem.FoldedResponseEdgesHelper[npt](
-            response_helper, edges, bool(ipw), float(pwindow_floor)
-        ),
-        ROOT.wrem.FoldedNominalHelper[npt](),
-        axis_pt,
+        response_helper,
+        ROOT.wrem.FoldedNominalHelper(),
+        ipw=ipw,
+        pwindow_floor=pwindow_floor,
+        n_legs=n_legs,
     )
     if resolution_helper is not None:
         if not type(resolution_helper).__cpp_name__.startswith(
@@ -713,10 +736,10 @@ def make_folded_response_helpers(
             )
         (axis_var,) = resolution_helper.tensor_axes
         helper = ROOT.wrem.FoldedResolutionHelper[
-            npt, axis_var.size, type(resolution_helper)
-        ](resolution_helper, edges)
+            axis_var.size, type(resolution_helper)
+        ](resolution_helper)
         res.add_family(
-            "nominal_muonResolutionSyst_responseWeights",
+            "muonResolutionSyst_responseWeights",
             helper,
             resolution_helper.tensor_axes,
             False,
@@ -732,9 +755,7 @@ def make_folded_response_helpers(
         axes = list(scale_helper.tensor_axes)
         if axes[-1].name != "downUpVar":
             raise ValueError(f"{name}: expected a trailing downUpVar axis")
-        helper = ROOT.wrem.FoldedScaleHelper[npt, type(scale_helper)](
-            scale_helper, edges
-        )
+        helper = ROOT.wrem.FoldedScaleHelper[type(scale_helper)](scale_helper)
         res.add_family(name, helper, axes, True)
     logger.info(
         "Folded muon response templates: "
@@ -744,6 +765,74 @@ def make_folded_response_helpers(
     return res
 
 
+def _cpp_axis_edges(axes_dep):
+    vec_vec = ROOT.std.vector["std::vector<double>"]()
+    for ax in axes_dep:
+        edges = ROOT.std.vector["double"]()
+        if hasattr(ax, "edges"):
+            for e in np.asarray(ax.edges, dtype=np.float64):
+                edges.push_back(float(e))
+        vec_vec.push_back(edges)
+    return vec_vec
+
+
+def _book_folded_hists_from_traj(
+    df,
+    axes,
+    cols,
+    dep_indices,
+    results,
+    folded,
+    traj_col,
+    base_name="nominal",
+    storage_type=hist.storage.Double(),
+):
+    prefix = f"{base_name}_foldedResponse"
+    matched_col = f"{prefix}_matchedWeight"
+    df = df.Define(
+        matched_col,
+        f"wrem::folded_matched_weight({traj_col}, nominal_weight)",
+    )
+    results.append(
+        df.HistoBoost(
+            f"{base_name}_{FOLDED_MATCHED_SUFFIX}",
+            axes,
+            [*cols, matched_col],
+            storage=hist.storage.Double(),
+        )
+    )
+    folded_cols = list(cols)
+    for a_idx, ax_pos in enumerate(dep_indices):
+        obs_col = f"{prefix}_obs{a_idx}"
+        df = df.Define(obs_col, f"wrem::folded_obs({traj_col}, {a_idx})")
+        folded_cols[ax_pos] = obs_col
+
+    nom_col = f"{prefix}_nominal"
+    df = df.Define(nom_col, folded.nominal, [traj_col])
+    results.append(
+        df.HistoBoost(
+            f"{base_name}_{FOLDED_NOMINAL_SUFFIX}",
+            axes,
+            [*folded_cols, nom_col],
+            storage=hist.storage.Double(),
+        )
+    )
+    for point_name, folded_name, helper, tensor_axes, mirrored in folded.families:
+        col = f"{prefix}_{folded_name}_delta"
+        df = df.Define(col, helper, [traj_col])
+        var_axes = list(tensor_axes[:-1]) if mirrored else list(tensor_axes)
+        results.append(
+            df.HistoBoost(
+                f"{base_name}_{folded_name}_delta",
+                axes,
+                [*folded_cols, col],
+                tensor_axes=var_axes,
+                storage=storage_type,
+            )
+        )
+    return df
+
+
 def add_folded_response_hists(
     df,
     axes,
@@ -751,187 +840,301 @@ def add_folded_response_hists(
     results,
     folded,
     reco_sel_GF,
+    pt_range,
     single_muon="goodMuons",
+    mtw_min=40.0,
+    iso_thresh=0.15,
+    mt_fixed_recoil=True,
+    base_name="nominal",
     storage_type=hist.storage.Double(),
 ):
-    """Book the folded templates of the single selected muon `single_muon`, with the generator
-    match of the point weights: its entry in the gen-matched collection `reco_sel_GF`. The
-    response model is evaluated once per muon (column foldedResponse_edges). Booked: the folded
-    nominal and the folded changes of every family as tensor histograms (axes of the nominal
-    except pt, then pt and the variation axes), and the realised yield of the contributing
-    muons, nominal_muonResponseFolded_matched (nominal axes). convert_folded_response_hists
-    turns them into the templates after the event loop."""
+    """Book the generalized folded templates of the single selected W muon `single_muon`,
+    mapping every muon-pT-dependent axis in `axes` (pt, mt at fixed hadronic recoil u_T,
+    relIso = I_abs / pT, passMT, passIso) simultaneously along the 1D momentum trajectory.
+    `convert_folded_response_hists` turns them into the final templates after the event loop.
+    """
     if folded is None:
         return df
-    axis_pt = folded.axis_pt
-    names = [a.name for a in axes]
-    ipt = names.index(axis_pt.name)
-    if not np.array_equal(axes[ipt].edges, axis_pt.edges):
+    dep_indices = []
+    dep_kinds = ROOT.std.vector["int"]()
+    dep_axes = []
+    for i, ax in enumerate(axes):
+        if ax.name in _W_FOLDED_AXIS_KINDS:
+            dep_indices.append(i)
+            dep_kinds.push_back(_W_FOLDED_AXIS_KINDS[ax.name])
+            dep_axes.append(ax)
+    if not dep_indices:
         raise ValueError(
-            "The pt axis of the folded templates differs from the nominal one"
+            f"add_folded_response_hists: no muon-pT-dependent axis in {[a.name for a in axes]}"
         )
+    traj_helper = ROOT.wrem.FoldedWTrajectoryHelper(
+        folded.response_helper,
+        float(pt_range[0]),
+        float(pt_range[1]),
+        dep_kinds,
+        _cpp_axis_edges(dep_axes),
+        float(mtw_min),
+        float(iso_thresh),
+        folded.ipw,
+        folded.pwindow_floor,
+        bool(mt_fixed_recoil),
+    )
+    prefix = f"{base_name}_foldedResponse"
     df = df.Define(
-        "foldedResponse_idx",
+        f"{prefix}_idx",
         f"wrem::position_in_selection({single_muon}, {reco_sel_GF})",
     )
-    df = df.Define("foldedResponse_matched", "foldedResponse_idx >= 0")
+    df = df.Define(f"{prefix}_matched", f"{prefix}_idx >= 0")
     for var, ctype in (
-        ("recoEta", "float"),
-        ("recoCharge", "int"),
         ("genPt", "float"),
         ("genEta", "float"),
         ("genCharge", "int"),
     ):
         df = df.Define(
-            f"foldedResponse_{var}",
-            f"foldedResponse_matched ? {ctype}({reco_sel_GF}_{var}[foldedResponse_idx]) : {ctype}(0)",
+            f"{prefix}_{var}",
+            f"{prefix}_matched ? {ctype}({reco_sel_GF}_{var}[{prefix}_idx]) : {ctype}(0)",
         )
+    df = df.Define(f"{prefix}_metPt", "static_cast<double>(MET_corr_rec_pt)")
+    df = df.Define(f"{prefix}_metPhi", "static_cast<double>(MET_corr_rec_phi)")
+    df = df.Define(f"{prefix}_relIso", f"static_cast<float>({single_muon}_relIso0)")
+    traj_col = f"{prefix}_traj"
     df = df.Define(
-        "foldedResponse_edges",
-        folded.edges,
+        traj_col,
+        traj_helper,
         [
-            "foldedResponse_recoEta",
-            "foldedResponse_recoCharge",
-            "foldedResponse_matched",
-            "foldedResponse_genPt",
-            "foldedResponse_genEta",
-            "foldedResponse_genCharge",
+            f"{single_muon}_pt0",
+            f"{single_muon}_eta0",
+            f"{single_muon}_phi0",
+            f"{single_muon}_charge0",
+            f"{prefix}_matched",
+            f"{prefix}_genPt",
+            f"{prefix}_genEta",
+            f"{prefix}_genCharge",
+            f"{prefix}_metPt",
+            f"{prefix}_metPhi",
+            f"{prefix}_relIso",
             "nominal_weight",
         ],
     )
-    df = df.Define(
-        "foldedResponse_matchedWeight",
-        "wrem::folded_contributes(foldedResponse_edges) ? nominal_weight : 0.",
+    return _book_folded_hists_from_traj(
+        df,
+        axes,
+        cols,
+        dep_indices,
+        results,
+        folded,
+        traj_col,
+        base_name=base_name,
+        storage_type=storage_type,
     )
-    results.append(
-        df.HistoBoost(
-            FOLDED_MATCHED,
-            axes,
-            [*cols, "foldedResponse_matchedWeight"],
-            storage=hist.storage.Double(),
+
+
+def add_folded_response_hists_dilepton(
+    df,
+    axes,
+    cols,
+    results,
+    folded,
+    reco_sel_GF,
+    pt_range,
+    mass_range,
+    first_muon="trigMuons",
+    second_muon="nonTrigMuons",
+    iso_branch="Muon_vtxAgnPfRelIso04_all",
+    iso_modes=(1, 1),
+    iso_thresh=0.15,
+    base_name="nominal",
+    storage_type=hist.storage.Double(),
+):
+    """Book the generalized folded templates for dilepton Z events, folding both matched
+    legs in 1D (holding the partner leg fixed, exact to first order) across all dependent
+    axes present in `axes` (mll, ptll, yll, absYll, ptPlus, ptMinus, firstMuons_pt0,
+    secondMuons_pt0), clipped to the muon pT, dilepton mass, and per-leg isolation cuts.
+    """
+    if folded is None:
+        return df
+    dep_indices = []
+    dep_kinds = ROOT.std.vector["int"]()
+    dep_axes = []
+    for i, ax in enumerate(axes):
+        if ax.name in _Z_FOLDED_AXIS_KINDS:
+            dep_indices.append(i)
+            dep_kinds.push_back(_Z_FOLDED_AXIS_KINDS[ax.name])
+            dep_axes.append(ax)
+    if not dep_indices:
+        raise ValueError(
+            "add_folded_response_hists_dilepton: no muon-pT-dependent axis in "
+            f"{[a.name for a in axes]}"
         )
+    traj_helper = ROOT.wrem.FoldedZTrajectoryHelper(
+        folded.response_helper,
+        float(pt_range[0]),
+        float(pt_range[1]),
+        float(mass_range[0]),
+        float(mass_range[1]),
+        dep_kinds,
+        _cpp_axis_edges(dep_axes),
+        int(iso_modes[0]),
+        int(iso_modes[1]),
+        float(iso_thresh),
+        folded.ipw,
+        folded.pwindow_floor,
     )
-    axes_t = [a for i, a in enumerate(axes) if i != ipt]
-    cols_t = [c for i, c in enumerate(cols) if i != ipt]
-    axis_pt_t = hist.axis.Variable(
-        axis_pt.edges, name=axis_pt.name, underflow=False, overflow=False
-    )
-    df = df.Define("foldedResponse_nominal", folded.nominal, ["foldedResponse_edges"])
-    results.append(
-        df.HistoBoost(
-            f"{FOLDED_NOMINAL}_tensor",
-            axes_t,
-            [*cols_t, "foldedResponse_nominal"],
-            tensor_axes=[axis_pt_t],
-            storage=hist.storage.Double(),
+    prefix = f"{base_name}_foldedResponse"
+    for leg_i, leg_coll in ((1, first_muon), (2, second_muon)):
+        df = df.Define(
+            f"{prefix}_idx{leg_i}",
+            f"wrem::position_in_selection({leg_coll}, {reco_sel_GF})",
         )
-    )
-    for point_name, folded_name, helper, tensor_axes, mirrored in folded.families:
-        col = f"{folded_name}_tensor".replace("nominal_", "", 1)
-        df = df.Define(col, helper, ["foldedResponse_edges"])
-        # the folded change of the up direction only for mirrored families
-        var_axes = list(tensor_axes[:-1]) if mirrored else list(tensor_axes)
-        results.append(
-            df.HistoBoost(
-                f"{folded_name}_tensor",
-                axes_t,
-                [*cols_t, col],
-                tensor_axes=[axis_pt_t, *var_axes],
-                storage=storage_type,
+        df = df.Define(f"{prefix}_matched{leg_i}", f"{prefix}_idx{leg_i} >= 0")
+        df = df.Define(
+            f"{prefix}_relIso{leg_i}",
+            f"float({iso_branch}[{leg_coll}][0])",
+        )
+        for var, ctype in (
+            ("genPt", "float"),
+            ("genEta", "float"),
+            ("genCharge", "int"),
+        ):
+            df = df.Define(
+                f"{prefix}_{var}{leg_i}",
+                f"{prefix}_matched{leg_i} ? {ctype}({reco_sel_GF}_{var}[{prefix}_idx{leg_i}]) : {ctype}(0)",
             )
-        )
-    return df
+    traj_col = f"{prefix}_traj"
+    df = df.Define(
+        traj_col,
+        traj_helper,
+        [
+            f"{first_muon}_pt0",
+            f"{first_muon}_eta0",
+            f"{first_muon}_phi0",
+            f"{first_muon}_charge0",
+            f"{prefix}_relIso1",
+            f"{prefix}_matched1",
+            f"{prefix}_genPt1",
+            f"{prefix}_genEta1",
+            f"{prefix}_genCharge1",
+            f"{second_muon}_pt0",
+            f"{second_muon}_eta0",
+            f"{second_muon}_phi0",
+            f"{second_muon}_charge0",
+            f"{prefix}_relIso2",
+            f"{prefix}_matched2",
+            f"{prefix}_genPt2",
+            f"{prefix}_genEta2",
+            f"{prefix}_genCharge2",
+            "nominal_weight",
+        ],
+    )
+    return _book_folded_hists_from_traj(
+        df,
+        axes,
+        cols,
+        dep_indices,
+        results,
+        folded,
+        traj_col,
+        base_name=base_name,
+        storage_type=storage_type,
+    )
 
 
-def folded_response_template(N, F, d, M, clip=(0.1, 10.0)):
+def folded_response_template(N, F, d, M, clip=(0.1, 10.0), n_legs=1):
     """Folded templates from the nominal N, the folded nominal F, the folded changes d (trailing
-    variation axes) and the realised yield M of the contributing muons: the expected weight of a
-    muon reconstructed in a bin, wbar = clip(1 + d / F) where F > 0 (1 elsewhere), applied to
-    the realised muons, N + (wbar - 1) M. Returns the templates, the number of clipped
-    (bin, variation) entries and the number of bins with M > 0 and F <= 0."""
+    variation axes) and the realised leg-weighted yield M of the contributing muons: the expected
+    per-leg shift dw_leg = clip(d / F, (clip[0] - 1) / n_legs, (clip[1] - 1) / n_legs) where
+    F > 0 (0 elsewhere), applied to M: N + dw_leg * M. For n_legs = 1 this is identical to
+    N + (clip(1 + d / F, *clip) - 1) * M; for n_legs = 2 (dilepton) it guarantees the full
+    two-leg template stays inside [clip[0], clip[1]] * N. Returns the templates, the number of
+    clipped (bin, variation) entries and the number of bins with M > 0 and F <= 0."""
     nextra = np.ndim(d) - np.ndim(N)
     N, F, M = (np.reshape(x, np.shape(x) + (1,) * nextra) for x in (N, F, M))
     pos = F > 0
-    raw = 1.0 + np.divide(
+    raw = np.divide(
         d, F, out=np.zeros(np.broadcast_shapes(np.shape(d), F.shape)), where=pos
     )
-    wbar = np.where(pos, np.clip(raw, *clip), 1.0)
-    nclip = int(np.count_nonzero(pos & ((raw < clip[0]) | (raw > clip[1]))))
+    lo = (clip[0] - 1.0) / float(n_legs)
+    hi = (clip[1] - 1.0) / float(n_legs)
+    dw = np.where(pos, np.clip(raw, lo, hi), 0.0)
+    nclip = int(np.count_nonzero(pos & ((raw < lo) | (raw > hi))))
     nbad = int(np.count_nonzero((M > 0) & ~pos))
-    return N + (wbar - 1.0) * M, nclip, nbad
+    return N + dw * M, nclip, nbad
 
 
-def _place_tensor(htensor, hnom, pt_axis_name, nvaraxes):
-    """Values of a folded tensor histogram (nominal axes without pt, then pt and `nvaraxes`
-    variation axes) on the layout of the nominal with its flow bins, zero in the flow bins of
-    pt."""
-    vals = htensor.values(flow=True)
-    nother = vals.ndim - 1 - nvaraxes
-    # inner bins of the variation axes
-    sl = [slice(None)] * vals.ndim
-    for i, ax in enumerate(htensor.axes[vals.ndim - nvaraxes :]):
+def _inner_var_values(hdelta, nnom_axes):
+    """Values of a folded delta histogram with flow bins kept on the nominal axes and inner
+    bins selected on the trailing variation axes."""
+    vals = hdelta.values(flow=True)
+    sl = [slice(None)] * nnom_axes
+    for ax in hdelta.axes[nnom_axes:]:
         lo = 1 if ax.traits.underflow else 0
-        sl[vals.ndim - nvaraxes + i] = slice(lo, lo + ax.size)
-    vals = vals[tuple(sl)]
-    ipt = list(hnom.axes.name).index(pt_axis_name)
-    vals = np.moveaxis(vals, nother, ipt)
-    axpt = hnom.axes[pt_axis_name]
-    full = np.zeros(hnom.values(flow=True).shape + vals.shape[vals.ndim - nvaraxes :])
-    sl = [slice(None)] * full.ndim
-    lo = 1 if axpt.traits.underflow else 0
-    sl[ipt] = slice(lo, lo + axpt.size)
-    full[tuple(sl)] = vals
-    return full
+        sl.append(slice(lo, lo + ax.size))
+    return vals[tuple(sl)]
 
 
-def convert_folded_response_hists(resultdict, folded, pt_axis_name="pt"):
+def convert_folded_response_hists(resultdict, folded, base_names=("nominal",)):
     """Build the folded templates of every family of `folded` (FoldedResponseHelpers), with the
-    axes and meaning of the point-weight histograms, from the tensor histograms of
-    add_folded_response_hists (see folded_response_template; mirrored families: up from +d,
-    down from -d). The folded nominal is kept as nominal_muonResponseFolded_nominal (nominal
-    axes), the tensor histograms are dropped."""
+    axes and meaning of the point-weight histograms, from the delta histograms of
+    add_folded_response_hists[_dilepton] (see folded_response_template; mirrored families: up
+    from +d, down from -d). The folded nominal is kept as <base_name>_muonResponseFolded_nominal
+    and the intermediate *_delta histograms are dropped."""
     for proc, res in resultdict.items():
-        if not isinstance(res, dict) or f"{FOLDED_NOMINAL}_tensor" not in res.get(
-            "output", {}
-        ):
+        if not isinstance(res, dict):
             continue
-        out = res["output"]
-        hnom = out["nominal"].get()
-        N = hnom.values(flow=True)
-        M = out[FOLDED_MATCHED].get().values(flow=True)
-        F = _place_tensor(out[f"{FOLDED_NOMINAL}_tensor"].get(), hnom, pt_axis_name, 0)
-        hF = hist.Hist(*hnom.axes, storage=hist.storage.Double())
-        hF.view(flow=True)[...] = F
-        out[FOLDED_NOMINAL] = wums.ioutils.H5PickleProxy(hF)
-        del out[f"{FOLDED_NOMINAL}_tensor"]
-        msgs = []
-        for point_name, folded_name, helper, tensor_axes, mirrored in folded.families:
-            key = f"{folded_name}_tensor"
-            nvar = len(tensor_axes) - (1 if mirrored else 0)
-            d = _place_tensor(out[key].get(), hnom, pt_axis_name, nvar)
-            if mirrored:
-                if tensor_axes[-1].name != "downUpVar" or tensor_axes[-1].size != 2:
-                    raise ValueError(f"{point_name}: unexpected downUpVar axis")
-                up, nclip_up, nbad = folded_response_template(N, F, d, M)
-                down, nclip_down, _ = folded_response_template(N, F, -d, M)
-                tmpl = np.stack([down, up], axis=-1)
-                nclip = nclip_up + nclip_down
-            else:
-                tmpl, nclip, nbad = folded_response_template(N, F, d, M)
-            hout = hist.Hist(*hnom.axes, *tensor_axes, storage=hist.storage.Double())
-            view = hout.view(flow=True)
-            sl = [slice(None)] * hnom.ndim
-            for ax in tensor_axes:
-                lo = 1 if ax.traits.underflow else 0
-                sl.append(slice(lo, lo + ax.size))
-            view[tuple(sl)] = tmpl
-            out[folded_name] = wums.ioutils.H5PickleProxy(hout)
-            del out[key]
-            msgs.append(f"{folded_name} {nclip} of {tmpl.size} clipped")
-        logger.info(
-            f"{proc}: folded templates, {int(np.count_nonzero((M > 0) & ~(F > 0)))} bins with "
-            "realised muons but no folded nominal; " + ", ".join(msgs)
-        )
+        out = res.get("output", {})
+        for base_name in base_names:
+            nom_key = f"{base_name}_{FOLDED_NOMINAL_SUFFIX}"
+            mat_key = f"{base_name}_{FOLDED_MATCHED_SUFFIX}"
+            if nom_key not in out:
+                continue
+            hnom = out[base_name].get()
+            N = hnom.values(flow=True)
+            M = out[mat_key].get().values(flow=True)
+            F = out[nom_key].get().values(flow=True)
+            msgs = []
+            for (
+                point_name,
+                folded_name,
+                helper,
+                tensor_axes,
+                mirrored,
+            ) in folded.families:
+                key = f"{base_name}_{folded_name}_delta"
+                if key not in out:
+                    continue
+                d = _inner_var_values(out[key].get(), hnom.ndim)
+                if mirrored:
+                    if tensor_axes[-1].name != "downUpVar" or tensor_axes[-1].size != 2:
+                        raise ValueError(f"{point_name}: unexpected downUpVar axis")
+                    up, nclip_up, nbad = folded_response_template(
+                        N, F, d, M, n_legs=folded.n_legs
+                    )
+                    down, nclip_down, _ = folded_response_template(
+                        N, F, -d, M, n_legs=folded.n_legs
+                    )
+                    tmpl = np.stack([down, up], axis=-1)
+                    nclip = nclip_up + nclip_down
+                else:
+                    tmpl, nclip, nbad = folded_response_template(
+                        N, F, d, M, n_legs=folded.n_legs
+                    )
+                hout = hist.Hist(
+                    *hnom.axes, *tensor_axes, storage=hist.storage.Double()
+                )
+                view = hout.view(flow=True)
+                sl = [slice(None)] * hnom.ndim
+                for ax in tensor_axes:
+                    lo = 1 if ax.traits.underflow else 0
+                    sl.append(slice(lo, lo + ax.size))
+                view[tuple(sl)] = tmpl
+                out[f"{base_name}_{folded_name}"] = wums.ioutils.H5PickleProxy(hout)
+                del out[key]
+                msgs.append(f"{base_name}_{folded_name} {nclip} of {tmpl.size} clipped")
+            logger.info(
+                f"{proc} ({base_name}): folded templates, "
+                f"{int(np.count_nonzero((M > 0) & ~(F > 0)))} bins with realised muons but no "
+                "folded nominal; " + ", ".join(msgs)
+            )
 
 
 def make_muon_calibration_helper_single(

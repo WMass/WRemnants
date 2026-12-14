@@ -1010,8 +1010,8 @@ def make_parser(parser=None, argv=None):
         "--muonResponseFolded",
         action="store_true",
         help="Take the muon resolution and scale nuisances from the folded templates "
-        "(histograms *_folded of mw_with_mu_eta_pt.py --muonResponseFolded) instead of the "
-        "point-weight ones (*_responseWeights); the nuisance names do not change",
+        "(histograms *_folded of mw_with_mu_eta_pt.py or mz_dilepton.py --muonResponseFolded) "
+        "instead of the point-weight ones (*_responseWeights); the nuisance names do not change",
     )
     parser.add_argument(
         "--resolutionStatScaling",
