@@ -378,7 +378,7 @@ inline double solve_level(const CellState &cs, const double q, double t,
       hi = t;
     double tn = t - r / (val[1] > 0. ? val[1] : 1.);
     if (stop_newton && val[1] > 0. && std::abs(tn - t) < 1e-12)
-      return tn;
+      return std::clamp(tn, lo, hi);
     if (val[1] <= 0. || !(tn > lo) || !(tn < hi))
       tn = 0.5 * (lo + hi);
     const bool done = std::abs(tn - t) < 1e-12 || hi - lo < 1e-12;

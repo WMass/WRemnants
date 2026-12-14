@@ -250,23 +250,53 @@ struct DileptonLegKin {
     return std::sqrt(std::max(0., val));
   }
 
-  // Exact positive root of mll_at(x) = c for c > 2 * m_mu; returns -1 if none.
-  double x_of_mll(const double c) const {
+  // Exact positive roots of mll_at(x) = c for c > 2 * m_mu, sorted ascending.
+  // Returns 0, 1, or 2: for c > mll(0) there is a single positive root on the
+  // rising branch; for b > 0 and mll_min < c <= mll(0) mll(x) dips below
+  // mll(0) near x = 0 and crosses c twice.
+  int x_of_mll_roots(const double c, double roots[2]) const {
     const double m2 = kMuonMass * kMuonMass;
     const double S = 0.5 * (c * c - 2. * m2);
-    if (!(S > E_p * kMuonMass) || !(A > 0.)) {
-      return -1.;
+    if (!(S > 0.) || !(A > 0.)) {
+      return 0;
     }
     const double disc_inner = cosh_l * cosh_l * S * S - A * m2;
     if (!(disc_inner >= 0.)) {
-      return -1.;
+      return 0;
     }
     const double root = E_p * std::sqrt(disc_inner);
-    if (b >= 0.) {
-      return (S * b + root) / A;
+    if (S > E_p * kMuonMass) {
+      if (b >= 0.) {
+        roots[0] = (S * b + root) / A;
+      } else {
+        const double num = S * S - E_p * E_p * m2;
+        roots[0] = num / (root - S * b);
+      }
+      return 1;
     }
-    const double num = S * S - E_p * E_p * m2;
-    return num / (root - S * b);
+    if (!(b > 0.) || !(disc_inner > 0.)) {
+      return 0;
+    }
+    const double sb = S * b;
+    const double x_hi = (sb + root) / A;
+    const double x_lo = (E_p * E_p * m2 - S * S) / (sb + root);
+    if (x_lo > 0. && x_lo < x_hi) {
+      roots[0] = x_lo;
+      roots[1] = x_hi;
+      return 2;
+    }
+    if (x_hi > 0.) {
+      roots[0] = x_hi;
+      return 1;
+    }
+    return 0;
+  }
+
+  // Exact upper positive root of mll_at(x) = c for c > 2 * m_mu; -1 if none.
+  double x_of_mll(const double c) const {
+    double roots[2];
+    const int n = x_of_mll_roots(c, roots);
+    return n > 0 ? roots[n - 1] : -1.;
   }
 
   double ptll_at(const double x) const {
@@ -595,13 +625,32 @@ public:
 
       double x_lo = pt_min_;
       double x_hi = pt_max_;
-      const double x_mlo = kin.x_of_mll(mass_min_);
-      const double x_mhi = kin.x_of_mll(mass_max_);
-      if (x_mlo > 0.) {
-        x_lo = std::max(x_lo, x_mlo);
+      double r_mhi[2];
+      const int n_mhi = kin.x_of_mll_roots(mass_max_, r_mhi);
+      if (n_mhi == 0) {
+        if (kin.mll_at(0.5 * (x_lo + x_hi)) >= mass_max_) {
+          continue;
+        }
+      } else if (n_mhi == 1) {
+        x_hi = std::min(x_hi, r_mhi[0]);
+      } else {
+        x_lo = std::max(x_lo, r_mhi[0]);
+        x_hi = std::min(x_hi, r_mhi[1]);
       }
-      if (x_mhi > 0.) {
-        x_hi = std::min(x_hi, x_mhi);
+      double r_mlo[2];
+      const int n_mlo = kin.x_of_mll_roots(mass_min_, r_mlo);
+      if (n_mlo == 1) {
+        x_lo = std::max(x_lo, r_mlo[0]);
+      } else if (n_mlo == 2) {
+        if (r_mlo[0] <= x_lo) {
+          x_lo = std::max(x_lo, r_mlo[1]);
+        } else if (r_mlo[1] >= x_hi) {
+          x_hi = std::min(x_hi, r_mlo[0]);
+        } else if (double(recPt[l]) <= r_mlo[0]) {
+          x_hi = std::min(x_hi, r_mlo[0]);
+        } else {
+          x_lo = std::max(x_lo, r_mlo[1]);
+        }
       }
       if (iso_mode_[l] != 0 && iso_thresh_ > 0. && std::isfinite(relIso[l]) &&
           relIso[l] > 0.) {
@@ -627,9 +676,12 @@ public:
           for (double c : axis_edges_[a]) {
             if (!(c > 2. * kMuonMass) || !std::isfinite(c))
               continue;
-            const double xc = kin.x_of_mll(c);
-            if (xc > x_lo && xc < x_hi)
-              knots.push_back(xc);
+            double rc[2];
+            const int nr = kin.x_of_mll_roots(c, rc);
+            for (int r = 0; r < nr; ++r) {
+              if (rc[r] > x_lo && rc[r] < x_hi)
+                knots.push_back(rc[r]);
+            }
           }
           break;
         case FoldedZAxisKind::PTLL: {
