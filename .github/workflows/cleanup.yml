@@ -17,7 +17,7 @@ jobs:
       # repo, so without a checkout this job would run whatever copy of
       # scripts/ci/cleanup_directory.sh a previous CI job left behind.
       - name: checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: delete old kerberos credentials
         run: |
