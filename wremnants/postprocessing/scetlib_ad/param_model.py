@@ -159,7 +159,10 @@ class SCETlibADParamModel(ParamModel):
         """Context manager (rabbit ParamModel interface): inside it the
         cached cross section returns zero second derivatives to the tape;
         values and first derivatives are unchanged. Restores the previous
-        state on exit; shared by every copy of this model (the backend is)."""
+        state on exit. The switch lives on the shared loaded function, so it
+        is shared by every copy of this model by design, and concurrent
+        minimisations from different threads must not enter it (rabbit's
+        minimisations are sequential)."""
         return self.core.second_order(False)
 
     @classmethod

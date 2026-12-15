@@ -232,24 +232,36 @@ def _install_second_order_switch(fn):
     With the switch off, the tape's second-order payloads take SCETlib's own
     Hessian as zero; values, the Jacobian, ``hessian()`` and ``hvp()`` are
     untouched. scetlib_tf's own switch does exactly this; for an older build
-    the same is done here by wrapping, on this instance, the payload helper
-    that reads the HVP memo (``_hvp_memo``, or ``hvp`` where there is no memo)
-    and the hoisted ``u^T H`` payload ``_uh_py``. The check sits above the
-    memo: an off call neither reads nor writes it, so no zero is memoised and
-    an exact Hessian at the same point afterwards is exact.
+    the same is done here by wrapping, on this instance, only what the tape's
+    py_function payloads call: the HVP memo ``_hvp_memo`` (which nothing else
+    reads), or, in a build from before the memo, the payload ``_uhvp_py``
+    itself; and the hoisted ``u^T H`` payload ``_uh_py``. ``hvp()`` and
+    ``hessian()`` are never wrapped, so direct numpy calls stay exact in every
+    layout. The check sits above the memo: an off call neither reads nor
+    writes it, so no zero is memoised and an exact Hessian at the same point
+    afterwards is exact.
     """
     if hasattr(type(fn), "second_order_enabled"):
         return  # native switch
+    if hasattr(fn, "_hvp_memo"):
+        name, shape = "_hvp_memo", (fn.n_points, fn.n_params)
+    elif not any(hasattr(fn, n) for n in ("_uhvp_vjp_py", "_hvp_dot_py")):
+        # before the memo, _uhvp_py was the only payload calling hvp
+        name, shape = "_uhvp_py", (fn.n_params,)
+    else:
+        raise RuntimeError(
+            f"{type(fn).__name__}: scetlib_tf layout with second-order payloads "
+            "but neither an HVP memo nor a native second_order_enabled switch; "
+            "cannot install the switch without touching hvp()"
+        )
     fn.second_order_enabled = True
-    shape_hvp = (fn.n_points, fn.n_params)
     shape_uh = (fn.n_params, fn.n_params)
-    name = "_hvp_memo" if hasattr(fn, "_hvp_memo") else "hvp"
     inner = getattr(fn, name)
 
-    def hvp_switched(p, v):
+    def hvp_switched(*args):
         if not fn.second_order_enabled:
-            return np.zeros(shape_hvp, dtype=np.float64)
-        return inner(p, v)
+            return np.zeros(shape, dtype=np.float64)
+        return inner(*args)
 
     setattr(fn, name, hvp_switched)
     if hasattr(fn, "_uh_py"):
@@ -585,7 +597,9 @@ class ScetlibADXsec:
         first derivatives are unchanged. Read at run time, so functions
         already traced follow it. The state lives on the loaded function, which
         :meth:`__deepcopy__` shares, so every copy of the param model sees it:
-        hence restore-on-exit, never a sticky setting.
+        hence restore-on-exit, never a sticky setting. For the same reason it
+        is not thread-safe: concurrent minimisations from different threads
+        must not enter it (rabbit's minimisations are sequential).
         """
         fn = self._fn
         prev = fn.second_order_enabled

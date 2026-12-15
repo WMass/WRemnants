@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """Tests of the approximate curvature of wremnants/postprocessing/scetlib_ad.
 
+    pytest scripts/tests/test_scetlib_ad_approximate_curvature.py
+
+runs what is available: part 1 always (CI runs it), part 2 when scetlib_tf is
+importable, parts 2 (legacy) and 3 only when given through the environment
+(SCETLIB_AD_TEST_LEGACY, os.pathsep-separated scetlib_tf.py files;
+SCETLIB_AD_TEST_CONF and SCETLIB_AD_TEST_CACHE); the rest skips. Or, printing
+every check:
+
     python scripts/tests/test_scetlib_ad_approximate_curvature.py \\
         [--legacy-scetlib-tf <scetlib_tf.py without the switch> ...] \\
         [--conf <runcard> --cache <cache.npz>]
@@ -24,16 +32,22 @@ first derivatives are unchanged. rabbit enters it only around minimisations
      equals a fresh one bitwise. A traced function follows the switch without
      a retrace. The context restores on exit (nested, on an exception) and is
      shared by deep copies of the param model (the backend is shared).
+     The same on an emulated build from before the HVP memo (_uhvp_py calls
+     hvp() directly): the switch wraps the payload, never hvp() or hessian(),
+     so direct numpy calls stay exact; a no-memo layout with the later
+     payloads is refused.
   3. With --conf and --cache (a small cache): the same on ScetlibADXsec.
 Exits 1 on any failure."""
 
 import argparse
 import copy
 import importlib.util
+import os
 import sys
 import types
 
 import numpy as np
+import pytest
 
 FAIL = []
 
@@ -52,7 +66,14 @@ def refusal(fn, *args, **kwargs):
     return None
 
 
-def test_interface():
+def assert_checks(fn, *args):
+    """Run ``fn`` (which reports through check()) and fail on any FAIL."""
+    n = len(FAIL)
+    fn(*args)
+    assert not FAIL[n:], f"failed checks: {FAIL[n:]}"
+
+
+def interface_checks():
     from wremnants.postprocessing.scetlib_ad import SCETlibADParamModel
 
     check(
@@ -177,7 +198,7 @@ def stand_in_core(base, full_hessian, rng_seed=7):
     return core, c
 
 
-def test_stand_in(base, tag):
+def stand_in_checks(base, tag, routes=("revrev", "fwdrev", "dense")):
     import tensorflow as tf
 
     from wremnants.postprocessing.scetlib_ad import SCETlibADParamModel
@@ -198,7 +219,7 @@ def test_stand_in(base, tag):
         data = vals + rng.normal(size=vals.size)
         gn = jac.T @ (weights[:, None] * jac)
         exact = gn + np.einsum("n,nij->ij", weights * (vals - data), c)
-        for route in ("revrev", "fwdrev", "dense"):
+        for route in routes:
             v1, g1, h1 = loss_parts(fn, p0, weights, data, route)
             fn.n_second = 0
             with core.second_order(False):
@@ -227,8 +248,8 @@ def test_stand_in(base, tag):
         _, _, fresh = loss_parts(core2.tf_fn, p0, weights, data, "dense")
         loss_parts(fn, p0, weights, data, "revrev")
         with core.second_order(False):
-            loss_parts(fn, p0, weights, data, "dense")
-            loss_parts(fn, p0, weights, data, "fwdrev")
+            for route in routes:
+                loss_parts(fn, p0, weights, data, route)
         _, _, after = loss_parts(fn, p0, weights, data, "dense")
         check(
             f"{tag} {kind}: exact dense Hessian after an off pass == fresh, bitwise",
@@ -301,7 +322,68 @@ def test_stand_in(base, tag):
     check(f"{tag}: another backend is untouched", untouched is True)
 
 
-def test_cache(conf, cache):
+def no_memo_base(base):
+    """``base`` rearranged into the payload layout of a scetlib_tf from before
+    the HVP memo (scetlib-cms 1ef282e^): no _hvp_memo and no native switch,
+    _uhvp_py calls hvp() directly, _uh_py hessian(); without the payloads of
+    the forward-over-reverse route, which that layout did not have."""
+    drop = {
+        "second_order_enabled",
+        "second_order",
+        "_tape_hvp",
+        "_hvp_memo",
+        "_hvp_memo_entries",
+        "_uhvp_vjp_py",
+        "_hvp_dot_py",
+        "__dict__",
+        "__weakref__",
+    }
+    ns = {k: v for k, v in vars(base).items() if k not in drop}
+
+    def _uhvp_py(self, p, u, w):
+        return u.numpy() @ self.hvp(p.numpy(), w.numpy())
+
+    def _uh_py(self, p, u):
+        return np.einsum("n,nij->ij", u.numpy(), self.hessian(p.numpy()))
+
+    ns.update(_uhvp_py=_uhvp_py, _uh_py=_uh_py)
+    return type("NoMemoXsecTFBase", base.__bases__, ns)
+
+
+def no_memo_checks(base):
+    from wremnants.postprocessing.scetlib_ad.xsec_backend import (
+        _install_second_order_switch,
+    )
+
+    nm = no_memo_base(base)
+    check(
+        "no-memo layout: emulated (no memo, no native switch)",
+        not hasattr(nm, "_hvp_memo") and not hasattr(nm, "second_order_enabled"),
+    )
+    core, _ = stand_in_core(nm, False)
+    check(
+        "no-memo layout: the switch wraps the payload, not hvp() or hessian()",
+        "_uhvp_py" in vars(core.tf_fn)
+        and "hvp" not in vars(core.tf_fn)
+        and "hessian" not in vars(core.tf_fn),
+    )
+    stand_in_checks(nm, "stand-in (no-memo layout)", routes=("revrev", "dense"))
+
+    class LaterPayloads(nm):
+        n_points, n_params = 2, 2
+
+        def _hvp_dot_py(self, p, w, a):
+            return self.hvp(p.numpy(), w.numpy()) @ a.numpy()
+
+    msg = refusal(_install_second_order_switch, LaterPayloads())
+    check(
+        "no-memo layout with the later payloads: refused",
+        msg is not None and "neither an HVP memo" in msg,
+        msg or "",
+    )
+
+
+def cache_checks(conf, cache):
     try:
         from wremnants.postprocessing.scetlib_ad.xsec_backend import (
             ScetlibADXsec,
@@ -395,6 +477,53 @@ def test_cache(conf, cache):
     )
 
 
+# pytest entry points: the interface always; the rest skip unless available
+
+
+def scetlib_tf_base():
+    try:
+        from scetlib_tf import _XsecTFBase
+    except ImportError as e:
+        pytest.skip(f"scetlib_tf not importable ({e})")
+    return _XsecTFBase
+
+
+def test_interface():
+    assert_checks(interface_checks)
+
+
+def test_stand_in():
+    base = scetlib_tf_base()
+    tag = "native" if hasattr(base, "second_order_enabled") else "path"
+    assert_checks(stand_in_checks, base, f"stand-in ({tag} scetlib_tf)")
+
+
+def test_no_memo_layout():
+    assert_checks(no_memo_checks, scetlib_tf_base())
+
+
+def test_legacy_scetlib_tf():
+    paths = [
+        p for p in os.environ.get("SCETLIB_AD_TEST_LEGACY", "").split(os.pathsep) if p
+    ]
+    if not paths:
+        pytest.skip("no SCETLIB_AD_TEST_LEGACY")
+    scetlib_tf_base()
+    for path in paths:
+        base = load_scetlib_tf(path)._XsecTFBase
+        assert not hasattr(base, "second_order_enabled"), path
+        assert_checks(stand_in_checks, base, f"stand-in (legacy {path})")
+
+
+def test_cache():
+    conf = os.environ.get("SCETLIB_AD_TEST_CONF")
+    cache = os.environ.get("SCETLIB_AD_TEST_CACHE")
+    if not (conf and cache):
+        pytest.skip("no SCETLIB_AD_TEST_CONF / SCETLIB_AD_TEST_CACHE")
+    scetlib_tf_base()
+    assert_checks(cache_checks, conf, cache)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -407,23 +536,24 @@ def main():
     parser.add_argument("--cache", default=None, help="a small cache .npz")
     args = parser.parse_args()
 
-    test_interface()
+    interface_checks()
     try:
         from scetlib_tf import _XsecTFBase
     except ImportError as e:
         print(f"[SKIP] backend switch on a stand-in: scetlib_tf not importable ({e})")
     else:
         tag = "native" if hasattr(_XsecTFBase, "second_order_enabled") else "path"
-        test_stand_in(_XsecTFBase, f"stand-in ({tag} scetlib_tf)")
+        stand_in_checks(_XsecTFBase, f"stand-in ({tag} scetlib_tf)")
+        no_memo_checks(_XsecTFBase)
     for path in args.legacy_scetlib_tf:
         base = load_scetlib_tf(path)._XsecTFBase
         check(
             f"legacy {path}: has no native switch",
             not hasattr(base, "second_order_enabled"),
         )
-        test_stand_in(base, f"stand-in (legacy {path})")
+        stand_in_checks(base, f"stand-in (legacy {path})")
     if args.conf and args.cache:
-        test_cache(args.conf, args.cache)
+        cache_checks(args.conf, args.cache)
     else:
         print("[SKIP] ScetlibADXsec on a cache: no --conf / --cache")
 
