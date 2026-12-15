@@ -642,17 +642,16 @@ class FakeSelectorSimpleABCD(HistselectorABCD):
             )
         if np.any(~np.isfinite(self.hCorr.variances(flow=flow))):
             logger.warning(
-                f"{sum(~np.isfinite(self.hCorr.values(flow=flow)))} Inf or NaN variances in QCD MC nonclosure correction"
+                f"{sum(~np.isfinite(self.hCorr.variances(flow=flow)))} Inf or NaN variances in QCD MC nonclosure correction"
             )
 
     def apply_correction(self, y, yvar=None, flow=True):
         # apply QCD MC nonclosure correction and account for variance of correction
         cval = self.hCorr.values(flow=flow)
-        y = y * cval
         if yvar is not None:
             cvar = self.hCorr.variances(flow=flow)
             yvar = y**2 * cvar + cval**2 * yvar
-        return y, yvar
+        return y * cval, yvar
 
     def transfer_variances(self, h, set_nominal=False):
         if set_nominal:
@@ -828,7 +827,7 @@ class FakeSelectorSimpleABCD(HistselectorABCD):
             y_var = None
 
         if self.hCorr:
-            y, y_var = self.apply_correction(y, y_var)
+            y, y_var = self.apply_correction(y, y_var, flow=flow)
 
         if smoothing:
             x = self.get_bin_centers_smoothing(
@@ -1085,7 +1084,7 @@ class FakeSelectorSimpleABCD(HistselectorABCD):
             sval = np.exp(sval) * xwidthtgt
             sval = np.where(np.isfinite(sval), sval, 0.0)
             if syst_variations:
-                svar = np.exp(svar) * xwidthtgt[..., None, None] ** 2
+                svar = np.exp(svar) * xwidthtgt[..., None, None]
                 svar = np.where(
                     (sval[..., None, None] > 0.0) & np.isfinite(svar),
                     svar,
@@ -1336,18 +1335,15 @@ class FakeSelectorSimpleABCD(HistselectorABCD):
                         flow=flow,
                     )
 
-                    out = (
-                        out_other
-                        * self.fakeTransferTensor.values()[
-                            ..., *[None] * (out_other.ndim - 3)
-                        ]
-                    )
-                    outvar = outvar_other * (
-                        self.fakeTransferTensor.values()[
-                            ..., *[None] * (outvar_other.ndim - 3)
-                        ]
-                        ** 2
-                    )
+                    transfer = self.fakeTransferTensor.values()[
+                        ..., *[None] * (out_other.ndim - 3)
+                    ]
+                    out = out_other * transfer
+                    if syst_variations:
+                        # Each alternative is a yield with two extra nuisance axes.
+                        outvar = outvar_other * transfer[..., None, None]
+                    else:
+                        outvar = outvar_other * transfer**2
 
             else:
                 out, outvar = self.smoothen_spectrum(
@@ -1511,14 +1507,8 @@ class FakeSelector1DExtendedABCD(FakeSelectorSimpleABCD):
                 + y**2 * bxvar / bx**2
             )
             y_var[y_den <= 1] = 1e10
-
-        if self.hCorr:
-            # apply QCD MC nonclosure correction and account for variance of correction
-            cval = self.hCorr.values(flow=flow)
-            y *= cval
-            if h.storage_type == hist.storage.Weight:
-                cvar = self.hCorr.variances(flow=flow)
-                y_var = y**2 * cvar + cval**2 * y_var
+        else:
+            y_var = None
 
         if self.throw_toys:
             logger.info("Throw toys")
@@ -1560,6 +1550,9 @@ class FakeSelector1DExtendedABCD(FakeSelectorSimpleABCD):
             y_var = toy_var
 
             logger.info("Done with toys")
+
+        if self.hCorr:
+            y, y_var = self.apply_correction(y, y_var, flow=flow)
 
         if smoothing:
             x = self.get_bin_centers_smoothing(
@@ -2127,9 +2120,6 @@ class FakeSelector2DExtendedABCD(FakeSelector1DExtendedABCD):
         else:
             y_var = None
 
-        if self.hCorr:
-            y, y_var = self.apply_correction(y, y_var)
-
         if self.throw_toys:
             logger.info("Throw toys")
             # throw toys for each parameter separately
@@ -2170,6 +2160,9 @@ class FakeSelector2DExtendedABCD(FakeSelector1DExtendedABCD):
             y_var = toy_var
 
             logger.info("Done with toys")
+
+        if self.hCorr:
+            y, y_var = self.apply_correction(y, y_var, flow=flow)
 
         if smoothing:
             x = self.get_bin_centers_smoothing(

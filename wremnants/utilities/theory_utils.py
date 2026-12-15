@@ -379,11 +379,14 @@ datasets_lepton_mass_threshold = {
 def pdf_info_map(dataset, pdfset):
     infoMap = pdfMap_private2026 if dataset in private2026_pdf_datasets else pdfMap
 
-    # Just ignore PDF variations for non W/Z samples
+    # Just ignore PDF variations for non W/Z samples and non-MiNNLO samples
+    # whose LHEPdfWeightAltSet branches do not follow pdfMap
     if (
         pdfset is None
         or not (dataset[0] in ["W", "Z"] and dataset[1] not in ["W", "Z"])
         or "horace" in dataset
+        or "winhac" in dataset
+        or samples.is_bsm(dataset)
         or (pdfset != "nnpdf31" and dataset in only_central_pdf_datasets)
         or pdfset not in infoMap
     ):
