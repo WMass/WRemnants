@@ -655,8 +655,8 @@ def _make_mapping_class():
 
 def _make_regularizer_class():
     import tensorflow as tf
-    from rabbit.regularization.regularizer import Regularizer
 
+    from rabbit.regularization.regularizer import Regularizer
     from wremnants.postprocessing.scetlib_ad.param_model import (
         find_fitter,
         resolve_scetlib_model,
@@ -831,6 +831,7 @@ def _make_regularizer_class():
 
 def _make_constraints_class():
     import tensorflow as tf
+
     from rabbit.constraints.constraints import Constraints
 
     class NPDomainConstraints(Constraints):

@@ -159,8 +159,8 @@ def raises(fn, exc):
 
 def main():
     import tensorflow as tf
-    from rabbit.constraints.scipy_adapter import build_nonlinear_constraints
 
+    from rabbit.constraints.scipy_adapter import build_nonlinear_constraints
     from wremnants.postprocessing.scetlib_ad import np_damping_wall as W
 
     Map, Wall = W.NPDampingMapping, W.NPDampingWall
