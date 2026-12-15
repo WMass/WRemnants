@@ -212,7 +212,7 @@ def common_parser(analysis_label=""):
         const=str(DEFAULT_TABLE),
         metavar="CSV",
         help="Apply the SCETlib continuum photon rate weight to low-mass MiNNLO "
-        "dimuon DY (2–10 and 10–50 GeV) at the LHE dimuon mass. The bundled "
+        "dimuon DY (m < 50 GeV) at the LHE dimuon mass. The bundled "
         "table is used by default. Supply a CSV to override it.",
     )
     vp_group.add_argument(

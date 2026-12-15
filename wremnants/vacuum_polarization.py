@@ -25,9 +25,9 @@ REFERENCE_MASS_GEV = 91.1876
 
 
 def applies_to_dataset(dataset_name):
-    """Apply the continuum correction to registered 2–10 and 10–50 GeV dimuon DY."""
+    """Apply the continuum correction to registered low-mass (m < 50 GeV) dimuon DY."""
     return dataset_name in samples.zprocs_emu_minnlo and dataset_name.startswith(
-        ("Zmumu2to10", "Zmumu10to50")
+        ("Zmumu0p2to2", "Zmumu2to10", "Zmumu10to50")
     )
 
 

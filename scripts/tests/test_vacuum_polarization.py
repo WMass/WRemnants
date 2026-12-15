@@ -34,10 +34,10 @@ class TestVacuumPolarization(unittest.TestCase):
     def test_dataset_selection(self):
         self.assertTrue(applies_to_dataset("Zmumu10to50_2016PostVFP"))
         for name in (
+            "Zmumu0p2to2_unregistered",
             "Zmumu2to10_unregistered",
             "Zmumu_2016PostVFP",
             "Zee10to50_2017H",
-            "Zmumu0p2to2_2016PostVFP",
             "Wplusmunu_2016PostVFP",
             "SingleMuon_2016PostVFP",
         ):
@@ -48,8 +48,12 @@ class TestVacuumPolarization(unittest.TestCase):
     def test_low_mass_production_datasets(self):
         from wremnants.production.datasets.datasetDict_2016PostVFP import dataDict
 
-        # Both 2–10 GeV scale choices must be selected once available for production.
-        for name in ("Zmumu2to10_2016PostVFP", "Zmumu2to10DefaultScales_2016PostVFP"):
+        # All <10 GeV dimuon productions must be selected once available for production.
+        for name in (
+            "Zmumu0p2to2_2016PostVFP",
+            "Zmumu2to10_2016PostVFP",
+            "Zmumu2to10DefaultScales_2016PostVFP",
+        ):
             with self.subTest(dataset=name):
                 self.assertEqual(applies_to_dataset(name), name in dataDict)
 
