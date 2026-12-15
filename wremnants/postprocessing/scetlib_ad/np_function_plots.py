@@ -7,7 +7,7 @@
 At most two fits (num / den). Each is drawn as its prefit (λ_central, dashed) and
 postfit (solid) with a 68 % band from Gaussian toys of its stored covariance; the
 numerator takes the viridis ramp, the denominator plasma (per-y shades on the TMD
-panel). The NP functions are the closed-form tanh_2 / tanh_6 forms SCETlib
+panel). The NP functions are the closed-form tanh forms SCETlib
 evaluates (those ``np_damping_wall`` supports). Grey external references: the
 lattice-fit CS kernel of arXiv:2506.13874 Eq. (3.34) (provisional covariance, a
 visual guide only) and the MAP22 N3LL intrinsic F_eff analogue of arXiv:2206.07598
@@ -33,6 +33,7 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 
 from wremnants.postprocessing.scetlib_ad import np_damping_wall as ndw
+from wremnants.postprocessing.scetlib_ad.params import DEFAULT_SOFTPLUS_S, SOFTPLUS_FORM
 
 # λ print order of the parameter tables
 GNU_ORDER = ("lambda2_nu", "lambda4_nu", "lambda6_nu", "lambda_inf_nu")
@@ -52,11 +53,12 @@ class Tune:
     np_model: str
     np_model_nu: str
     values: dict = field(default_factory=dict)
+    softplus_s: float | None = None
 
     @property
     def eff(self):
         d = {k: self.values[k] for k in ndw._TMD_LAMBDAS[self.np_model]}
-        return dict(d, np_model=self.np_model)
+        return dict(d, np_model=self.np_model, softplus_s=self.softplus_s)
 
     @property
     def gnu(self):
@@ -80,13 +82,16 @@ def gamma_nu_curve(bT, gnu):
 
 def f_eff_curve(bT, y, eff):
     """F_eff = exp[-2 λ∞ b tanh(a)], a = (L2 b + λ4 b³ [+ λ6 b⁵])/λ∞ + (L2 b/λ∞)³/3,
-    L2 = λ2 + δλ2 y² (the λ∞-exact arctanh correction of np_damping_wall)."""
+    L2 uses the selected quadratic or softplus rapidity form."""
     model, linf = eff["np_model"], eff["lambda_inf"]
     if model not in ndw._TMD_LAMBDAS:
         raise ValueError(f"unsupported np_model {model!r}")
     bT = np.asarray(bT, dtype=float)
     den = linf if linf != 0 else 1.0
-    l2y = eff["lambda2"] + eff["delta_lambda2"] * y * y
+    s = eff.get("softplus_s") if model == SOFTPLUS_FORM else None
+    if s is None and model == SOFTPLUS_FORM:
+        s = DEFAULT_SOFTPLUS_S
+    l2y = ndw.l2_rapidity(eff["lambda2"], eff["delta_lambda2"], y * y, s)
     a = (l2y + eff["lambda4"] * bT**2) * bT / den
     if model == "tanh_6":
         a = a + eff["lambda6"] * bT**5 / den
@@ -155,7 +160,8 @@ def read_ad_fitresult(path, card=None, n_toys=500, seed=0):
     pre = dict(held, **physical("parms_prefit", floating))
     forms = (inp["np_model"], inp["np_model_nu"])
     faces = {}
-    for c in ndw.damping_conditions(*forms, inp["ymax"]):
+    s = inp["softplus_s"]
+    for c in ndw.damping_conditions(*forms, inp["ymax"], softplus_s=s):
         if set(c.names) & set(floating):
             v = float(c.value(post, lambda z: np.maximum(0.0, z) ** 2) - c.bound)
             if v < FACE_TOL:
@@ -181,8 +187,8 @@ def read_ad_fitresult(path, card=None, n_toys=500, seed=0):
         draws = np.random.default_rng(seed).multivariate_normal(
             [post[n] for n in floating], cov, size=n_toys, method="eigh"
         )
-        toys = [Tune(*forms, dict(post, **dict(zip(floating, d)))) for d in draws]
-    return Tune(*forms, pre), Tune(*forms, post), toys, faces
+        toys = [Tune(*forms, dict(post, **dict(zip(floating, d))), s) for d in draws]
+    return Tune(*forms, pre, s), Tune(*forms, post, s), toys, faces
 
 
 # ---------------------------------------------------------------------------
@@ -388,6 +394,9 @@ def _param_inset(ax, lam, sector, corner="upper right"):
     model, active, src, order = _sector_view(lam, sector)
     labels = _GNU_LABELS if sector == "gnu" else _EFF_LABELS
     lines = [f"${labels[k]} = {src.get(k, 0):+.4f}$" for k in order if k in active]
+    if sector != "gnu" and model == SOFTPLUS_FORM:
+        s = lam.softplus_s if lam.softplus_s is not None else DEFAULT_SOFTPLUS_S
+        lines.append(rf"$s = {s:g}$ GeV$^2$ (affine $\lambda_2, \delta\lambda_2$ slots)")
     lines.append(f"model: {model}")
     box = dict(boxstyle="round,pad=0.35", fc="white", ec="0.6", alpha=0.85)
     x, y, va, ha = _CORNERS[corner]
@@ -417,6 +426,13 @@ def _inset_table_text(lams, titles, sector, title_width=26):
     for p in rows:
         cells = [f"{v[2][p]:+.4f}" if p in v[1] else "--" for v in views]
         out.append(f"{p:<{w}}  " + "  ".join((f"{c:>{cw}}" for c in cells)))
+    if sector != "gnu" and any(lam.np_model == SOFTPLUS_FORM for lam in lams):
+        widths = [
+            f"{lam.softplus_s if lam.softplus_s is not None else DEFAULT_SOFTPLUS_S:g}"
+            if lam.np_model == SOFTPLUS_FORM else "--"
+            for lam in lams
+        ]
+        out.append(f"{'s [GeV²]':<{w}}  " + "  ".join(f"{cell:>{cw}}" for cell in widths))
     out.append(f"{'model':<{w}}  " + "  ".join((f"{v[0]:>{cw}}" for v in views)))
     return "\n".join(out)
 

@@ -53,6 +53,35 @@ Which SCETlib to use is a property of the cache, not of this package: WRemnants 
 interface, and refuses a cache whose format differs from the one the loaded SCETlib reads. Use a SCETlib that
 reads the cache's format; the physics of a cache is fixed when it is built.
 
+## All-rapidity softplus NP model
+
+Select the model in the SCETlib runcard used by the theory correction and
+the cache:
+
+```ini
+[Nonperturbative]
+np_model = tanh_2_softplus
+softplus_s = 0.02
+```
+
+The fixed width is in GeV². The existing `lambda2` and `delta_lambda2`
+coordinates are affine input slots. For \(c=0.4\) GeV² and
+\(q_0=1-\exp(-c/s)\), the model uses
+
+```text
+a = c/s + log(q0) + (lambda2 - c)/(s*q0)
+b = delta_lambda2/(s*q0)
+L2(Y) = s*log(1 + exp(a + b*Y^2))
+```
+
+At `lambda2=0.4, delta_lambda2=0`, the value and the first derivatives in the
+two slots agree with the quadratic model at every rapidity. Choose these
+runcard anchors to recover that starting point. `NPDomainConstraints` keeps
+the CS constraints and requires both `3*lambda_inf^2*lambda4 + L2(0)^3 >= 0`
+and `b >= 0 or lambda4 >= 0`. No finite rapidity endpoint is required. Use
+the same effective width in both runcards. The model requires a cache built
+for this form and width.
+
 ## Building a cache
 
 The build is SCETlib's own, and a runcard is all it takes: the runcards in
