@@ -78,9 +78,11 @@ At `lambda2=0.4, delta_lambda2=0`, the value and the first derivatives in the
 two slots agree with the quadratic model at every rapidity. Choose these
 runcard anchors to recover that starting point. `NPDomainConstraints` keeps
 the CS constraints and requires both `3*lambda_inf^2*lambda4 + L2(0)^3 >= 0`
-and `b >= 0 or lambda4 >= 0`. No finite rapidity endpoint is required. Use
-the same effective width in both runcards. The model requires a cache built
-for this form and width.
+and `b >= 0 or lambda4 >= 0`. Use `NPDomainConstraints` with `trust-constr`
+and `margin=0`. The softplus domain covers all rapidities, so omit `ymax=`.
+The soft `NPDampingWall` regularizer only supports the existing quadratic
+forms. Use the same effective width in both runcards. The model requires a
+cache built for this form and width.
 
 ## Building a cache
 

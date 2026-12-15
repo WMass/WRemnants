@@ -159,8 +159,8 @@ def raises(fn, exc):
 
 def main():
     import tensorflow as tf
-
     from rabbit.constraints.scipy_adapter import build_nonlinear_constraints
+
     from wremnants.postprocessing.scetlib_ad import np_damping_wall as W
 
     Map, Wall = W.NPDampingMapping, W.NPDampingWall
@@ -704,6 +704,11 @@ def main():
 
     print(f"\n{len(FAIL)} failure(s)" + (f": {FAIL}" if FAIL else ""))
     return 1 if FAIL else 0
+
+
+def test_damping_wall_regressions():
+    FAIL.clear()
+    assert main() == 0
 
 
 if __name__ == "__main__":

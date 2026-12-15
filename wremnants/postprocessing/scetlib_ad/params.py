@@ -699,7 +699,19 @@ def corr_anchor_value(config, rabbit):
 
 
 SOFTPLUS_FORM = "tanh_2_softplus"
-DEFAULT_SOFTPLUS_S = 0.02
+DEFAULT_SOFTPLUS_S = 0.02  # GeV^2
+SOFTPLUS_ANCHOR = 0.4  # GeV^2, matched to the SCETlib formula
+
+
+def require_softplus_width(width):
+    """Validate a resolved smoothing width for the softplus model."""
+    try:
+        s = float(width)
+    except (TypeError, ValueError) as error:
+        raise ValueError("softplus_s must be finite and positive") from error
+    if not math.isfinite(s) or s <= 0.0:
+        raise ValueError("softplus_s must be finite and positive")
+    return s
 
 
 def softplus_settings(cfg):
@@ -707,10 +719,7 @@ def softplus_settings(cfg):
     np_cfg = {str(k).lower(): v for k, v in cfg.get("Nonperturbative", {}).items()}
     if str(np_cfg.get("np_model", "")).strip().lower() != SOFTPLUS_FORM:
         return None
-    s = float(np_cfg.get("softplus_s", DEFAULT_SOFTPLUS_S))
-    if not math.isfinite(s) or s <= 0.0:
-        raise ValueError("Nonperturbative.softplus_s must be finite and positive")
-    return s
+    return require_softplus_width(np_cfg.get("softplus_s", DEFAULT_SOFTPLUS_S))
 
 
 def compare_corr_config(corr_cfg, cache_cfg):

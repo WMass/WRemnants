@@ -33,7 +33,10 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 
 from wremnants.postprocessing.scetlib_ad import np_damping_wall as ndw
-from wremnants.postprocessing.scetlib_ad.params import DEFAULT_SOFTPLUS_S, SOFTPLUS_FORM
+from wremnants.postprocessing.scetlib_ad.params import (
+    SOFTPLUS_FORM,
+    require_softplus_width,
+)
 
 # λ print order of the parameter tables
 GNU_ORDER = ("lambda2_nu", "lambda4_nu", "lambda6_nu", "lambda_inf_nu")
@@ -54,6 +57,10 @@ class Tune:
     np_model_nu: str
     values: dict = field(default_factory=dict)
     softplus_s: float | None = None
+
+    def __post_init__(self):
+        if self.np_model == SOFTPLUS_FORM:
+            self.softplus_s = require_softplus_width(self.softplus_s)
 
     @property
     def eff(self):
@@ -88,9 +95,11 @@ def f_eff_curve(bT, y, eff):
         raise ValueError(f"unsupported np_model {model!r}")
     bT = np.asarray(bT, dtype=float)
     den = linf if linf != 0 else 1.0
-    s = eff.get("softplus_s") if model == SOFTPLUS_FORM else None
-    if s is None and model == SOFTPLUS_FORM:
-        s = DEFAULT_SOFTPLUS_S
+    s = (
+        require_softplus_width(eff.get("softplus_s"))
+        if model == SOFTPLUS_FORM
+        else None
+    )
     l2y = ndw.l2_rapidity(eff["lambda2"], eff["delta_lambda2"], y * y, s)
     a = (l2y + eff["lambda4"] * bT**2) * bT / den
     if model == "tanh_6":
@@ -395,9 +404,8 @@ def _param_inset(ax, lam, sector, corner="upper right"):
     labels = _GNU_LABELS if sector == "gnu" else _EFF_LABELS
     lines = [f"${labels[k]} = {src.get(k, 0):+.4f}$" for k in order if k in active]
     if sector != "gnu" and model == SOFTPLUS_FORM:
-        s = lam.softplus_s if lam.softplus_s is not None else DEFAULT_SOFTPLUS_S
         lines.append(
-            rf"$s = {s:g}$ GeV$^2$ (affine $\lambda_2, \delta\lambda_2$ slots)"
+            rf"$s = {lam.softplus_s:g}$ GeV$^2$ (affine $\lambda_2, \delta\lambda_2$ slots)"
         )
     lines.append(f"model: {model}")
     box = dict(boxstyle="round,pad=0.35", fc="white", ec="0.6", alpha=0.85)
@@ -430,11 +438,7 @@ def _inset_table_text(lams, titles, sector, title_width=26):
         out.append(f"{p:<{w}}  " + "  ".join((f"{c:>{cw}}" for c in cells)))
     if sector != "gnu" and any(lam.np_model == SOFTPLUS_FORM for lam in lams):
         widths = [
-            (
-                f"{lam.softplus_s if lam.softplus_s is not None else DEFAULT_SOFTPLUS_S:g}"
-                if lam.np_model == SOFTPLUS_FORM
-                else "--"
-            )
+            f"{lam.softplus_s:g}" if lam.np_model == SOFTPLUS_FORM else "--"
             for lam in lams
         ]
         out.append(
