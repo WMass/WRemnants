@@ -396,7 +396,9 @@ def _param_inset(ax, lam, sector, corner="upper right"):
     lines = [f"${labels[k]} = {src.get(k, 0):+.4f}$" for k in order if k in active]
     if sector != "gnu" and model == SOFTPLUS_FORM:
         s = lam.softplus_s if lam.softplus_s is not None else DEFAULT_SOFTPLUS_S
-        lines.append(rf"$s = {s:g}$ GeV$^2$ (affine $\lambda_2, \delta\lambda_2$ slots)")
+        lines.append(
+            rf"$s = {s:g}$ GeV$^2$ (affine $\lambda_2, \delta\lambda_2$ slots)"
+        )
     lines.append(f"model: {model}")
     box = dict(boxstyle="round,pad=0.35", fc="white", ec="0.6", alpha=0.85)
     x, y, va, ha = _CORNERS[corner]
@@ -428,11 +430,16 @@ def _inset_table_text(lams, titles, sector, title_width=26):
         out.append(f"{p:<{w}}  " + "  ".join((f"{c:>{cw}}" for c in cells)))
     if sector != "gnu" and any(lam.np_model == SOFTPLUS_FORM for lam in lams):
         widths = [
-            f"{lam.softplus_s if lam.softplus_s is not None else DEFAULT_SOFTPLUS_S:g}"
-            if lam.np_model == SOFTPLUS_FORM else "--"
+            (
+                f"{lam.softplus_s if lam.softplus_s is not None else DEFAULT_SOFTPLUS_S:g}"
+                if lam.np_model == SOFTPLUS_FORM
+                else "--"
+            )
             for lam in lams
         ]
-        out.append(f"{'s [GeV²]':<{w}}  " + "  ".join(f"{cell:>{cw}}" for cell in widths))
+        out.append(
+            f"{'s [GeV²]':<{w}}  " + "  ".join(f"{cell:>{cw}}" for cell in widths)
+        )
     out.append(f"{'model':<{w}}  " + "  ".join((f"{v[0]:>{cw}}" for v in views)))
     return "\n".join(out)
 

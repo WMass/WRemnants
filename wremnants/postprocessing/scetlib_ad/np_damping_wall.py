@@ -347,12 +347,13 @@ def _softplus_union(b, quartic, tf=None):
     total = x + y
     # The corner has no unique derivative. Return its exact value, and keep
     # both branches finite for TF autodiff there.
-    radius = sqrt(where(nonzero, x*x + y*y, 1.0))
+    radius = sqrt(where(nonzero, x * x + y * y, 1.0))
     denominator = where(total < 0.0, total - radius, -1.0)
     large = where(abs_(b) >= abs_(quartic), x, y)
     small = where(abs_(b) >= abs_(quartic), quartic, b)
-    residual = where(total < 0.0, small * (2.0 * large / denominator),
-                     magnitude * (total + radius))
+    residual = where(
+        total < 0.0, small * (2.0 * large / denominator), magnitude * (total + radius)
+    )
     # At the exact corner choose the zero subgradient of the norm. The
     # resulting (1, 1) row keeps a live inequality in the native adapter.
     return where(nonzero, residual, b + quartic)
