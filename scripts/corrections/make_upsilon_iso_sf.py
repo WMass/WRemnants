@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Build production Upsilon isolation SF + orthogonal eigenvector boost histograms
-from a converged 2D (|eta|, pT) linear-Chebyshev Rabbit fit bundle.
+from a converged 2D (eta or |eta|, pT) linear-Chebyshev Rabbit fit bundle.
 
 Output format (``upsilonIsoSF_2016PostVFP.pkl.lz4``):
   {
     "sf_hists": {
-      "Upsilon1S": hist.Hist(abseta, pt, passIso, var),
+      "Upsilon1S": hist.Hist(eta_or_abseta, pt, passIso, var),
       "Upsilon2S": ...,
       "Upsilon3S": ...,
     },
@@ -51,11 +51,14 @@ def build_production_bundle(sf_bundle_path, out_path):
 
     kin_axes = bundle["kin_axes"]
     axis_names = [a.name for a in kin_axes]
-    if axis_names != ["abseta", "pt"]:
-        raise ValueError(f"Expected 2D axes ['abseta', 'pt'], got {axis_names}")
+    if axis_names not in (["eta", "pt"], ["abseta", "pt"]):
+        raise ValueError(
+            f"Expected 2D axes ['eta', 'pt'] or ['abseta', 'pt'], got {axis_names}"
+        )
 
-    abseta_axis = hist.axis.Variable(
-        kin_axes[0].edges, name="abseta", underflow=False, overflow=False
+    eta_ax_name = axis_names[0]
+    eta_axis = hist.axis.Variable(
+        kin_axes[0].edges, name=eta_ax_name, underflow=False, overflow=False
     )
     pt_axis = hist.axis.Variable(
         kin_axes[1].edges, name="pt", underflow=False, overflow=False
@@ -86,7 +89,7 @@ def build_production_bundle(sf_bundle_path, out_path):
     sf_hists = {}
     for s_idx, state in enumerate(UPSILON_STATES):
         h = hist.Hist(
-            abseta_axis, pt_axis, iso_axis, var_axis, storage=hist.storage.Double()
+            eta_axis, pt_axis, iso_axis, var_axis, storage=hist.storage.Double()
         )
         arr = h.view(flow=False)
         arr[...] = 1.0

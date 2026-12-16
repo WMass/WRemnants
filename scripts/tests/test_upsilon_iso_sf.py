@@ -22,8 +22,8 @@ def test_upsilon_iso_sf_bundle_and_helpers():
 
     n_eigen = payload["n_eigen"]
     assert (
-        n_eigen == 7
-    ), f"Expected 7 eigenvectors for 2D (|eta|, pT) fit, got {n_eigen}"
+        n_eigen == 30
+    ), f"Expected 30 eigenvectors for 2D (eta, pT) decorr fit, got {n_eigen}"
     eigvecs = np.asarray(payload["eigenvectors"], dtype=float)
     assert np.allclose(
         eigvecs.T @ eigvecs, np.eye(n_eigen), atol=1e-10
@@ -32,11 +32,18 @@ def test_upsilon_iso_sf_bundle_and_helpers():
         ev > 0.0 for ev in payload["eigenvalues"]
     ), f"Non-positive eigenvalues: {payload['eigenvalues']}"
 
+    # Verify signed eta axis covers [-2.4, 2.4]
+    h_1s = payload["sf_hists"]["Upsilon1S"]
+    assert (
+        h_1s.axes[0].name == "eta"
+    ), f"Expected signed 'eta' axis, got {h_1s.axes[0].name}"
+    assert h_1s.axes[0].edges[0] < 0.0 and h_1s.axes[0].edges[-1] > 0.0
+
     nom_helpers, syst_helpers = upsilon_iso_sf.make_upsilon_iso_sf_helpers(sf_path)
     assert set(nom_helpers.keys()) == set(samples.upsilon_procs)
     assert set(syst_helpers.keys()) == set(samples.upsilon_procs)
 
-    # Check exact symmetry in eta, flow clamping, and pass/fail anti-correlation
+    # Check signed-eta lookup, flow clamping, and pass/fail anti-correlation
     for proc in samples.upsilon_procs:
         nom = nom_helpers[proc]
         syst = syst_helpers[proc]
@@ -45,16 +52,16 @@ def test_upsilon_iso_sf_bundle_and_helpers():
         assert syst.tensor_axes[0].size == n_eigen
         assert syst.tensor_axes[1].name == "downUpVar"
 
+        found_eta_diff = False
         for pt in [24.0, 27.5, 35.0, 50.0, 70.0]:
             for eta in [-2.5, -2.2, -1.0, 0.3, 1.0, 2.2, 2.5]:
                 sf_p = nom(pt, eta, True)
-                sf_p_sym = nom(pt, -eta, True)
+                sf_p_opp = nom(pt, -eta, True)
                 sf_f = nom(pt, eta, False)
-                assert np.isclose(
-                    sf_p, sf_p_sym, rtol=1e-12
-                ), f"Asymmetry in eta for {proc} at pt={pt}, eta={eta}"
+                if not np.isclose(sf_p, sf_p_opp, rtol=1e-6):
+                    found_eta_diff = True
                 assert 0.5 < sf_p < 1.1, f"Unexpected SF_pass={sf_p}"
-                assert 1.0 < sf_f < 4.0, f"Unexpected SF_fail={sf_f}"
+                assert 1.0 < sf_f < 5.0, f"Unexpected SF_fail={sf_f}"
 
                 w0 = 2.5
                 raw_p = syst(pt, eta, True, w0)
@@ -70,6 +77,7 @@ def test_upsilon_iso_sf_bundle_and_helpers():
                     assert (
                         dp * df <= 1e-12
                     ), f"Pass/fail not anti-correlated for {proc}, k={k}: dp={dp}, df={df}"
+        assert found_eta_diff, f"Signed eta lookup appears folded for {proc}"
 
     print("PASS: test_upsilon_iso_sf_bundle_and_helpers")
 

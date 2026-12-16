@@ -12,13 +12,16 @@ namespace wrem {
 
 template <typename HIST_SF> class upsilon_iso_sf_helper {
 public:
-  // HIST_SF axes: (abseta, pt, passIso[0=fail,1=pass], var[0=nom, 1+2k=down,
-  // 2+2k=up])
+  // HIST_SF axes: (eta or abseta, pt, passIso[0=fail,1=pass], var[0=nom,
+  // 1+2k=down, 2+2k=up])
   upsilon_iso_sf_helper(HIST_SF &&sf_hist)
-      : sf_hist_(std::make_shared<const HIST_SF>(std::move(sf_hist))) {}
+      : sf_hist_(std::make_shared<const HIST_SF>(std::move(sf_hist))),
+        use_abs_eta_(sf_hist_->template axis<0>().bin(0).lower() >= 0.0) {}
 
   double operator()(float pt, float eta, bool pass_iso) const {
-    const int eta_idx = clamped_index<0>(std::abs(eta));
+    const double eta_lookup = use_abs_eta_ ? std::abs(static_cast<double>(eta))
+                                           : static_cast<double>(eta);
+    const int eta_idx = clamped_index<0>(eta_lookup);
     const int pt_idx = clamped_index<1>(pt);
     const int iso_idx = pass_iso ? 1 : 0;
     return sf_hist_->at(eta_idx, pt_idx, iso_idx, 0);
@@ -31,9 +34,11 @@ public:
   }
 
   const std::shared_ptr<const HIST_SF> &hist_ptr() const { return sf_hist_; }
+  bool use_abs_eta() const { return use_abs_eta_; }
 
 private:
   std::shared_ptr<const HIST_SF> sf_hist_;
+  bool use_abs_eta_;
 };
 
 template <int NEigen, typename HIST_SF> class upsilon_iso_sf_syst_helper {
@@ -41,14 +46,18 @@ public:
   using tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<NEigen, 2>>;
 
   upsilon_iso_sf_syst_helper(const upsilon_iso_sf_helper<HIST_SF> &nom_helper)
-      : sf_hist_(nom_helper.hist_ptr()) {}
+      : sf_hist_(nom_helper.hist_ptr()),
+        use_abs_eta_(nom_helper.use_abs_eta()) {}
 
   upsilon_iso_sf_syst_helper(HIST_SF &&sf_hist)
-      : sf_hist_(std::make_shared<const HIST_SF>(std::move(sf_hist))) {}
+      : sf_hist_(std::make_shared<const HIST_SF>(std::move(sf_hist))),
+        use_abs_eta_(sf_hist_->template axis<0>().bin(0).lower() >= 0.0) {}
 
   tensor_t operator()(float pt, float eta, bool pass_iso,
                       double nominal_weight = 1.0) const {
-    const int eta_idx = clamped_index<0>(std::abs(eta));
+    const double eta_lookup = use_abs_eta_ ? std::abs(static_cast<double>(eta))
+                                           : static_cast<double>(eta);
+    const int eta_idx = clamped_index<0>(eta_lookup);
     const int pt_idx = clamped_index<1>(pt);
     const int iso_idx = pass_iso ? 1 : 0;
     const double nom = sf_hist_->at(eta_idx, pt_idx, iso_idx, 0);
@@ -72,6 +81,7 @@ private:
   }
 
   std::shared_ptr<const HIST_SF> sf_hist_;
+  bool use_abs_eta_;
 };
 
 // Zero out Z-pole isolation systematic variations on Upsilon when the
