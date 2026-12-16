@@ -577,7 +577,9 @@ class Datagroups(object):
         sumFakesPartial=True,
         members=None,
     ):
-        """members: if given, only the group members of these names are read"""
+        """Read only the named members if given. Return the groups with at least
+        one requested histogram (including substitutions) beyond nominal fallbacks.
+        """
         logger.debug("Calling loadHistsForDatagroups()")
         logger.debug(f"The basename and syst is: {baseName}, {syst}")
         logger.debug(
@@ -598,7 +600,7 @@ class Datagroups(object):
             else:
                 procsToRead = list(self.groups.keys())
 
-        foundExact = False
+        matched_groups = set()
 
         # If fakes are present do them as last group, and when running on prompt group build the sum to be used for the fakes.
         # This makes the code faster and avoid possible bugs related to reading again the same processes
@@ -661,7 +663,8 @@ class Datagroups(object):
                     h = self.readHistOrSubstitute(
                         baseName, member, read_syst, keepMCStatFolds=True
                     )
-                    foundExact = True
+                    if not usedNominal:
+                        matched_groups.add(procName)
                 except ValueError as e:
                     if nominalIfMissing:
                         logger.info(
@@ -703,6 +706,8 @@ class Datagroups(object):
                         if member.name not in fakesMembersWithSyst:
                             fakesMembersWithSyst.append(member.name)
                         hasPartialSumForFake = True
+                        if not usedNominal:
+                            matched_groups.add(self.fakeName)
                         # apply the correct scale for fakes
                         scaleProcForFake = self.groups[self.fakeName].scale(member)
                         logger.debug(
@@ -790,8 +795,9 @@ class Datagroups(object):
                     hists_folds[label] = self.rebinOp(hists_folds[label])
 
         # Avoid situation where the nominal is read for all processes for this syst
-        if nominalIfMissing and not foundExact:
+        if nominalIfMissing and not matched_groups:
             raise ValueError(f"Did not find systematic {syst} for any processes!")
+        return matched_groups
 
     def processMemberHist(
         self, h, group, i, member, procName, preOpMap, preOpArgs, forceNonzero
@@ -1923,7 +1929,7 @@ class Datagroups(object):
             )
         ] + unvaried
 
-        self.loadHistsForDatagroups(
+        varied_groups = self.loadHistsForDatagroups(
             nominalName,
             histname,
             label="syst",
@@ -1937,6 +1943,10 @@ class Datagroups(object):
         )
 
         for proc in procs_to_add:
+            # A split group can consist entirely of nominal fallbacks (e.g.
+            # low-mass DY for SCETlib). It has no variation axes to process.
+            if proc not in varied_groups:
+                continue
             logger.debug(f"Now doing syst {name} for proc {proc}!")
 
             hvar = self.groups[proc].hists["syst"]
