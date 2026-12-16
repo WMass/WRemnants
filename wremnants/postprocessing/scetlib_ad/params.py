@@ -698,6 +698,30 @@ def corr_anchor_value(config, rabbit):
         )
 
 
+SOFTPLUS_FORM = "tanh_2_softplus"
+DEFAULT_SOFTPLUS_S = 0.02  # GeV^2
+SOFTPLUS_ANCHOR = 0.4  # GeV^2, matched to the SCETlib formula
+
+
+def require_softplus_width(width):
+    """Validate a resolved smoothing width for the softplus model."""
+    try:
+        s = float(width)
+    except (TypeError, ValueError) as error:
+        raise ValueError("softplus_s must be finite and positive") from error
+    if not math.isfinite(s) or s <= 0.0:
+        raise ValueError("softplus_s must be finite and positive")
+    return s
+
+
+def softplus_settings(cfg):
+    # Read the effective softplus width from its model runcard.
+    np_cfg = {str(k).lower(): v for k, v in cfg.get("Nonperturbative", {}).items()}
+    if str(np_cfg.get("np_model", "")).strip().lower() != SOFTPLUS_FORM:
+        return None
+    return require_softplus_width(np_cfg.get("softplus_s", DEFAULT_SOFTPLUS_S))
+
+
 def compare_corr_config(corr_cfg, cache_cfg):
     """Compare a recorded correction runcard against the cache's own.
 
@@ -724,6 +748,8 @@ def compare_corr_config(corr_cfg, cache_cfg):
         for key, corr_val in sorted(corr_body.items()):
             key = str(key).lower()
             name = f"{section}.{key}"
+            if name == "Nonperturbative.softplus_s":
+                continue  # compare the model-specific effective value below
             if key not in cache_body:
                 corr_only.append(name)
                 continue
@@ -746,5 +772,8 @@ def compare_corr_config(corr_cfg, cache_cfg):
             ):
                 if not same_setting(corr_val, cache_val):
                     warn.append((name, corr_val, cache_val))
+    corr_s, cache_s = softplus_settings(corr_cfg), softplus_settings(cache_cfg)
+    if corr_s != cache_s:
+        refuse.append(("Nonperturbative.softplus_s", corr_s, cache_s))
     refuse.extend(compare_qed_config(corr_cfg, cache_cfg))
     return refuse, warn, corr_only
