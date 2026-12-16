@@ -357,15 +357,17 @@ dataDict = {
         "auxiliary": True,
     },
     # private Pythia8 onia -> mu mu productions with a single-muon filter (pT > 20 GeV, |eta| < 2.5),
-    # WMassNanoProduction#45: auxiliary until validated on data. Decays are unpolarised; GenPart
-    # keeps the onium and chi states, so direct and feed-down production can be told apart.
+    # WMassNanoProduction#45. Decays are unpolarised; GenPart keeps the onium and chi states,
+    # so direct and feed-down production can be told apart. Y(1S,2S,3S) are enabled by default
+    # with unfolded by-helicity corrections and Y-specific isolation scale factors; J/psi and psi(2S)
+    # remain auxiliary until validated on data.
     "Upsilon1SToMuMu_2016PostVFP": {  # Bottomonium:all = on, incl. chi_b and Y(2S, 3S) feed-down
         "filepaths": [
             "{BASE_PATH}/Upsilon1SToMuMu_MuFilterPt20_TuneCP5_13TeV-pythia8-photos/Nano{NANO_VERSION}MCPostVFP_{NANO_PROD_TAG}",
         ],
         "xsec": common.xsec_Upsilon1SToMuMuFilterPt20,
         "group": "Quarkonia",
-        "auxiliary": True,
+        "auxiliary": False,
     },
     "Upsilon2SToMuMu_2016PostVFP": {  # incl. Y(3S) feed-down
         "filepaths": [
@@ -373,7 +375,7 @@ dataDict = {
         ],
         "xsec": common.xsec_Upsilon2SToMuMuFilterPt20,
         "group": "Quarkonia",
-        "auxiliary": True,
+        "auxiliary": False,
     },
     "Upsilon3SToMuMu_2016PostVFP": {  # direct only (no feed-down in Pythia)
         "filepaths": [
@@ -381,7 +383,7 @@ dataDict = {
         ],
         "xsec": common.xsec_Upsilon3SToMuMuFilterPt20,
         "group": "Quarkonia",
-        "auxiliary": True,
+        "auxiliary": False,
     },
     "JPsiToMuMu_2016PostVFP": {  # Charmonium:all = on, incl. chi_c and psi(2S) feed-down
         "filepaths": [

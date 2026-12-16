@@ -208,7 +208,9 @@ def define_muon_uT_variable(
     smooth3dsf=False,
     colNamePrefix="goodMuons",
     addWithTnpMuonVar=False,
+    isOnium=False,
 ):
+    # isOnium: onia samples, where the boson is the onium that decays to the muons
     # TODO: instead of having "addWithTnpMuonVar" it might be better to call this function twice
     # TODO: possibily specifying the target variable name (_uT0 or _tnpUT0) and the input variables
     if smooth3dsf:
@@ -237,14 +239,28 @@ def define_muon_uT_variable(
                     "vecSumLeptonAndPhoton_TV2",
                     f"wrem::transverseVectorSum(GenPart_pt[GenPart_leptonAndPhoton],GenPart_phi[GenPart_leptonAndPhoton])",
                 )
+            boson = "vecSumLeptonAndPhoton_TV2"
+            if isOnium:
+                # the muons of an onium decay are not prompt, so the sum above misses them and
+                # uT would be about 0: take the onium itself as the boson, like the preFSR boson
+                # for W and Z (and the sum above in case no onium is found)
+                boson = "vecOnium_TV2"
+                if boson not in df.GetColumnNames():
+                    df = generator_level_definitions.define_onium_vars(df)
+                    df = df.Define(
+                        boson,
+                        "if (oniumGenIdx < 0) return vecSumLeptonAndPhoton_TV2; "
+                        "TVector2 onium; onium.SetMagPhi(GenPart_pt[oniumGenIdx], GenPart_phi[oniumGenIdx]); "
+                        "return onium;",
+                    )
             df = df.Define(
                 f"{colNamePrefix}_uT0",
-                f"wrem::zqtproj0_boson({colNamePrefix}_pt0, {colNamePrefix}_phi0, vecSumLeptonAndPhoton_TV2)",
+                f"wrem::zqtproj0_boson({colNamePrefix}_pt0, {colNamePrefix}_phi0, {boson})",
             )
             if addWithTnpMuonVar:
                 df = df.Define(
                     f"{colNamePrefix}_tnpUT0",
-                    f"wrem::zqtproj0_boson(Muon_pt[{colNamePrefix}][0], Muon_phi[{colNamePrefix}][0], vecSumLeptonAndPhoton_TV2)",
+                    f"wrem::zqtproj0_boson(Muon_pt[{colNamePrefix}][0], Muon_phi[{colNamePrefix}][0], {boson})",
                 )
     else:
         # this is a dummy, the uT axis when present will have a single bin

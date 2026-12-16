@@ -88,6 +88,19 @@ public:
     return sf;
   }
 
+  double iso_scale_factor(float pt, float eta, float sapt, float saeta,
+                          int charge, bool pass_iso, bool pass_trigger,
+                          bool iso_with_trigger, int idx_nom_alt) const {
+    auto const eta_idx = sf_all_->template axis<0>().index(eta);
+    auto const pt_idx = sf_all_->template axis<1>().index(pt);
+    auto const charge_idx = sf_all_->template axis<2>().index(charge);
+    auto const saeta_idx = sf_all_->template axis<0>().index(saeta);
+    auto const sapt_idx = sf_all_->template axis<1>().index(sapt);
+    return scale_factor_array(pt_idx, eta_idx, sapt_idx, saeta_idx, charge_idx,
+                              pass_iso, pass_trigger, iso_with_trigger,
+                              idx_nom_alt)[4];
+  }
+
   using syst_tensor_t = Eigen::TensorFixedSize<
       double, Eigen::Sizes<5, NSysts>>; // 5 bins for reco, tracking, idip,
                                         // trigger, iso(notrig) in this order
@@ -171,6 +184,26 @@ public:
     return base_t::scale_factor_product(pt, eta, sapt, saeta, charge, pass_iso,
                                         pass_trigger, iso_with_trigger,
                                         base_t::idx_nom_);
+  }
+};
+
+template <AnalysisType analysisType, int NSysts, typename HIST_SF>
+class muon_efficiency_smooth_helper_iso
+    : public muon_efficiency_smooth_helper_base<NSysts, HIST_SF> {
+
+public:
+  using base_t = muon_efficiency_smooth_helper_base<NSysts, HIST_SF>;
+  using base_t::base_t;
+
+  muon_efficiency_smooth_helper_iso(const base_t &other) : base_t(other) {}
+
+  double operator()(float pt, float eta, float sapt, float saeta, int charge,
+                    bool pass_iso) {
+    constexpr bool iso_with_trigger = true;
+    constexpr bool pass_trigger = true;
+    return base_t::iso_scale_factor(pt, eta, sapt, saeta, charge, pass_iso,
+                                    pass_trigger, iso_with_trigger,
+                                    base_t::idx_nom_);
   }
 };
 
@@ -421,6 +454,21 @@ public:
     return sf;
   }
 
+  double iso_scale_factor(float pt, float eta, float sapt, float saeta,
+                          float ut, int charge, bool pass_iso,
+                          bool pass_trigger, bool iso_with_trigger,
+                          int idx_nom_alt) const {
+    auto const eta_idx = sf_all_->template axis<0>().index(eta);
+    auto const pt_idx = sf_all_->template axis<1>().index(pt);
+    auto const charge_idx = sf_all_->template axis<2>().index(charge);
+    auto const saeta_idx = sf_all_->template axis<0>().index(saeta);
+    auto const sapt_idx = sf_all_->template axis<1>().index(sapt);
+    auto const ut_idx = sf3D_all_->template axis<5>().index(ut);
+    return scale_factor_array(pt_idx, eta_idx, sapt_idx, saeta_idx, ut_idx,
+                              charge_idx, pass_iso, pass_trigger,
+                              iso_with_trigger, idx_nom_alt)[4];
+  }
+
   using syst_tensor_t = Eigen::TensorFixedSize<
       double, Eigen::Sizes<5, NSysts>>; // 5 bins for reco, tracking, idip,
                                         // trigger, iso(notrig) in this order
@@ -507,6 +555,28 @@ public:
     return base_t::scale_factor_product(pt, eta, sapt, saeta, ut, charge,
                                         pass_iso, pass_trigger,
                                         iso_with_trigger, base_t::idx_nom_);
+  }
+};
+
+template <AnalysisType analysisType, int NSysts, typename HIST_SF,
+          typename HIST_SF3D>
+class muon_efficiency_smooth3D_helper_iso
+    : public muon_efficiency_smooth3D_helper_base<NSysts, HIST_SF, HIST_SF3D> {
+
+public:
+  using base_t =
+      muon_efficiency_smooth3D_helper_base<NSysts, HIST_SF, HIST_SF3D>;
+  using base_t::base_t;
+
+  muon_efficiency_smooth3D_helper_iso(const base_t &other) : base_t(other) {}
+
+  double operator()(float pt, float eta, float sapt, float saeta, float ut,
+                    int charge, bool pass_iso) {
+    constexpr bool iso_with_trigger = true;
+    constexpr bool pass_trigger = true;
+    return base_t::iso_scale_factor(pt, eta, sapt, saeta, ut, charge, pass_iso,
+                                    pass_trigger, iso_with_trigger,
+                                    base_t::idx_nom_);
   }
 };
 

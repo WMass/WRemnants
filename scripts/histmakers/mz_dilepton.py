@@ -997,6 +997,7 @@ def build_graph(df, dataset):
             smooth3dsf=args.smooth3dsf,
             colNamePrefix="trigMuons",
             addWithTnpMuonVar=useTnpMuonVarForSF,
+            isOnium=dataset.group == "Quarkonia",
         )
         df = muon_selections.define_muon_uT_variable(
             df,
@@ -1004,6 +1005,7 @@ def build_graph(df, dataset):
             smooth3dsf=args.smooth3dsf,
             colNamePrefix="nonTrigMuons",
             addWithTnpMuonVar=useTnpMuonVarForSF,
+            isOnium=dataset.group == "Quarkonia",
         )
         # ut is defined in muon_selections.define_muon_uT_variable
         if not useTnpMuonVarForSF:

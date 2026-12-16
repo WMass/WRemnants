@@ -203,6 +203,18 @@ def common_parser(analysis_label=""):
         ],
         help="Add EW theory corrections without modifying the default theoryCorr list. Will be appended to args.theoryCorr",
     )
+    upsilon_corr_choices = theory_utils.valid_upsilon_theory_corrections()
+    parser.add_argument(
+        "--upsilonCorr",
+        type=str,
+        choices=upsilon_corr_choices,
+        default=(
+            "upsilonUnfoldedHelicity"
+            if "upsilonUnfoldedHelicity" in upsilon_corr_choices
+            else "none"
+        ),
+        help="Apply by-helicity unfolded spectrum correction to Y(1S), Y(2S), Y(3S) samples (set to 'none' to disable).",
+    )
     parser.add_argument(
         "--skipByHelicityCorrection",
         action="store_true",
