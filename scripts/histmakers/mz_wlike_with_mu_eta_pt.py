@@ -383,7 +383,7 @@ vertex_helper = vertex.make_vertex_helper(era=era)
 calib_filepaths = common.calib_filepaths
 closure_filepaths = common.closure_filepaths
 diff_weights_helper = (
-    ROOT.wrem.SplinesDifferentialWeightsHelper(calib_filepaths["tflite_file"])
+    muon_calibration.make_response_weight_helper(args)
     if (args.muonScaleVariation == "smearingWeightsSplines" or args.validationHists)
     else None
 )
@@ -448,7 +448,9 @@ bias_helper = (
     pixel_multiplicity_uncertainty_helper,
     pixel_multiplicity_uncertainty_helper_stat,
 ) = muon_calibration.make_pixel_multiplicity_helpers(
-    reverse_variations=args.reweightPixelMultiplicity
+    reverse_variations=args.reweightPixelMultiplicity,
+    weights=args.pixelMultiplicityWeights,
+    require_pixel_hits=args.requirePixelHits,
 )
 
 theory_corrs = [*args.theoryCorr, *args.ewTheoryCorr]
@@ -947,14 +949,19 @@ def build_graph(df, dataset):
         )
 
         df, pixel_multiplicity_cols = (
-            muon_calibration.define_pixel_multiplicity_cols_dimuon(df, cvhName)
+            muon_calibration.define_pixel_multiplicity_cols_dimuon(
+                df,
+                cvhName,
+                prob_helper=pixel_multiplicity_helper.prob_helper,
+                require_prompt="tau" not in dataset.name,
+            )
         )
 
         if args.reweightPixelMultiplicity:
             df = df.Define(
                 "weight_pixel_multiplicity",
                 pixel_multiplicity_helper,
-                pixel_multiplicity_cols,
+                pixel_multiplicity_cols.of(pixel_multiplicity_helper),
             )
             weight_expr += "*weight_pixel_multiplicity"
 

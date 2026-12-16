@@ -1007,10 +1007,28 @@ def make_parser(parser=None, argv=None):
         help="scaling of calibration statistical uncertainty",
     )
     parser.add_argument(
+        "--muonResponseFolded",
+        action="store_true",
+        help="Take the muon resolution and scale nuisances from the folded templates "
+        "(histograms *_folded of mw_with_mu_eta_pt.py or mz_dilepton.py --muonResponseFolded) "
+        "instead of the point-weight ones (*_responseWeights); the nuisance names do not change",
+    )
+    parser.add_argument(
         "--resolutionStatScaling",
         type=float,
         default=10.0,
         help="scaling of resolution statistical uncertainty",
+    )
+    parser.add_argument(
+        "--pixelMultiplicityWeights",
+        type=str,
+        default=None,
+        choices=["response", "flag"],
+        help="""Kind of per-muon weights of the pixel multiplicity variations (histmaker
+        option --pixelMultiplicityWeights). Default: those the histmaker booked under the
+        standard names (nominal_pixelMultiplicity{Syst,Stat}). 'flag' with an output made
+        with '--pixelMultiplicityWeights both' takes the flag-based variations
+        (nominal_pixelMultiplicity{Syst,Stat}Flag); nuisance names and groups are the same.""",
     )
     parser.add_argument(
         "--correlatedAdHocA",
@@ -1325,6 +1343,27 @@ def make_parser(parser=None, argv=None):
     parser = make_subparsers(parser, argv=argv)
 
     return parser
+
+
+def muon_response_hist(datagroups, args, base):
+    """Histogram (without the 'nominal_' prefix) of the muon resolution or scale family `base`:
+    the point-weight one, or with --muonResponseFolded the folded one, which must be present
+    wherever the point-weight one is"""
+    if not args.muonResponseFolded:
+        return f"{base}_responseWeights"
+    name = f"{base}_folded"
+    outputs = [
+        v["output"]
+        for v in datagroups.results.values()
+        if isinstance(v, dict) and "output" in v
+    ]
+    with_point = [o for o in outputs if f"nominal_{base}_responseWeights" in o]
+    if not with_point or any(f"nominal_{name}" not in o for o in with_point):
+        raise ValueError(
+            f"--muonResponseFolded: nominal_{name} is missing in the input; run the "
+            "histmaker with --muonResponseFolded"
+        )
+    return name
 
 
 def setup(
@@ -3425,7 +3464,7 @@ def setup(
     ## decorrelated momentum scale and resolution, when requested
     if not dilepton and "ptscale" in args.decorrSystByVar and decorr_syst_var in fitvar:
         datagroups.addSystematic(
-            "muonScaleSyst_responseWeights",
+            muon_response_hist(datagroups, args, "muonScaleSyst"),
             name="muonScaleSyst_responseWeightsDecorr",
             processes=["single_v_samples"],
             groups=["scaleCrctn", "muonCalibration", "experiment", "expNoLumi"],
@@ -3442,7 +3481,7 @@ def setup(
         )
 
         datagroups.addSystematic(
-            "muonScaleClosSyst_responseWeights",
+            muon_response_hist(datagroups, args, "muonScaleClosSyst"),
             name="muonScaleClosSyst_responseWeightsDecorr",
             processes=["single_v_samples"],
             groups=["scaleClosCrctn", "muonCalibration", "experiment", "expNoLumi"],
@@ -3458,7 +3497,8 @@ def setup(
         )
     else:
         datagroups.addSystematic(
-            "muonScaleSyst_responseWeights",
+            muon_response_hist(datagroups, args, "muonScaleSyst"),
+            name="muonScaleSyst_responseWeights",
             processes=["single_v_samples"],
             groups=["scaleCrctn", "muonCalibration", "experiment", "expNoLumi"],
             baseName="Scale_correction_",
@@ -3467,7 +3507,8 @@ def setup(
             scale=args.calibrationStatScaling,
         )
         datagroups.addSystematic(
-            "muonScaleClosSyst_responseWeights",
+            muon_response_hist(datagroups, args, "muonScaleClosSyst"),
+            name="muonScaleClosSyst_responseWeights",
             processes=["single_v_samples"],
             groups=["scaleClosCrctn", "muonCalibration", "experiment", "expNoLumi"],
             baseName="ScaleClos_correction_",
@@ -3486,7 +3527,8 @@ def setup(
     scaleM = adhocM / nomvarM
 
     datagroups.addSystematic(
-        "muonScaleClosASyst_responseWeights",
+        muon_response_hist(datagroups, args, "muonScaleClosASyst"),
+        name="muonScaleClosASyst_responseWeights",
         processes=["single_v_samples"],
         groups=["scaleClosACrctn", "muonCalibration", "experiment", "expNoLumi"],
         baseName="ScaleClosA_correction_",
@@ -3496,7 +3538,8 @@ def setup(
     )
     if abs(scaleM) > 0.0:
         datagroups.addSystematic(
-            "muonScaleClosMSyst_responseWeights",
+            muon_response_hist(datagroups, args, "muonScaleClosMSyst"),
+            name="muonScaleClosMSyst_responseWeights",
             processes=["single_v_samples"],
             groups=["scaleClosMCrctn", "muonCalibration", "experiment", "expNoLumi"],
             baseName="ScaleClosM_correction_",
@@ -3511,7 +3554,7 @@ def setup(
             and decorr_syst_var in fitvar
         ):
             datagroups.addSystematic(
-                "muonResolutionSyst_responseWeights",
+                muon_response_hist(datagroups, args, "muonResolutionSyst"),
                 name="muonResolutionSyst_responseWeightsDecorr",
                 mirror=True,
                 processes=["single_v_samples"],
@@ -3534,7 +3577,8 @@ def setup(
             )
         else:
             datagroups.addSystematic(
-                "muonResolutionSyst_responseWeights",
+                muon_response_hist(datagroups, args, "muonResolutionSyst"),
+                name="muonResolutionSyst_responseWeights",
                 mirror=True,
                 processes=["single_v_samples"],
                 groups=[
@@ -3552,8 +3596,32 @@ def setup(
     # the pixel multiplicity uncertainties are only booked for the v9 CVH refit, the v15
     # track fit fixes the pixel hit multiplicity (outputs without nanoVersion are v9)
     if datagroups.getMetaInfo()["args"].get("nanoVersion", "v9") == "v9":
+        # kind of weights under the standard names: response-based unless the histmaker
+        # ran with flag weights (outputs without the option are flag-based), or required
+        # pixel hits (flag weights in any case)
+        hm_args = datagroups.getMetaInfo()["args"]
+        pixel_weights_input = hm_args.get("pixelMultiplicityWeights", "flag")
+        pixel_weights_standard = (
+            "flag"
+            if pixel_weights_input == "flag" or hm_args.get("requirePixelHits", False)
+            else "response"
+        )
+        pixel_hist_suffix = ""
+        if args.pixelMultiplicityWeights not in [None, pixel_weights_standard]:
+            if (
+                args.pixelMultiplicityWeights == "flag"
+                and pixel_weights_input == "both"
+            ):
+                pixel_hist_suffix = "Flag"
+            else:
+                raise ValueError(
+                    f"--pixelMultiplicityWeights {args.pixelMultiplicityWeights}: the input has "
+                    f"the {pixel_weights_standard} pixel multiplicity variations only "
+                    f"(histmaker --pixelMultiplicityWeights {pixel_weights_input})"
+                )
         datagroups.addSystematic(
-            "pixelMultiplicitySyst",
+            f"pixelMultiplicitySyst{pixel_hist_suffix}",
+            name="pixelMultiplicitySyst",
             mirror=True,
             processes=["single_v_samples"],
             groups=[
@@ -3569,7 +3637,8 @@ def setup(
 
         if datagroups.args_from_metadata("pixelMultiplicityStat"):
             datagroups.addSystematic(
-                "pixelMultiplicityStat",
+                f"pixelMultiplicityStat{pixel_hist_suffix}",
+                name="pixelMultiplicityStat",
                 mirror=True,
                 processes=["single_v_samples"],
                 groups=[
@@ -3601,7 +3670,7 @@ def setup(
 
         # add additional scale and resolution uncertainty uncorrelated across run slices
         datagroups.addSystematic(
-            "muonScaleSyst_responseWeights",
+            muon_response_hist(datagroups, args, "muonScaleSyst"),
             name="muonScaleSyst_responseWeightsDecorr",
             processes=["single_v_samples"],
             groups=["scaleCrctn", "muonCalibration", "experiment", "expNoLumi"],
@@ -3615,7 +3684,7 @@ def setup(
         )
 
         datagroups.addSystematic(
-            "muonScaleClosSyst_responseWeights",
+            muon_response_hist(datagroups, args, "muonScaleClosSyst"),
             name="muonScaleClosSyst_responseWeightsDecorr",
             processes=["single_v_samples"],
             groups=["scaleClosCrctn", "muonCalibration", "experiment", "expNoLumi"],
@@ -3629,7 +3698,7 @@ def setup(
 
         if not datagroups.args_from_metadata("noSmearing"):
             datagroups.addSystematic(
-                "muonResolutionSyst_responseWeights",
+                muon_response_hist(datagroups, args, "muonResolutionSyst"),
                 name="muonResolutionSyst_responseWeightsDecorr",
                 mirror=True,
                 processes=["single_v_samples"],

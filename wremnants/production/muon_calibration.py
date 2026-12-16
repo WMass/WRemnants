@@ -1,3 +1,4 @@
+import functools
 import pickle
 import time
 from functools import reduce
@@ -18,6 +19,8 @@ from wums import logging
 logger = logging.child_logger(__name__)
 
 narf.clingutils.Declare('#include "muon_calibration.hpp"')
+narf.clingutils.Declare('#include "muon_response_quantile_splines.hpp"')
+narf.clingutils.Declare('#include "muon_response_folding.hpp"')
 narf.clingutils.Declare('#include "lowpu_utils.hpp"')
 narf.clingutils.Declare('#include "shift_smear_reweight_helpers.hpp"')
 
@@ -45,6 +48,86 @@ def default_shift_smear_reweight_onnx(smearing=True):
     return (
         f"{data_dir}/calibration/"
         f"shift_smear_reweight_mlp_factored_combined_{suffix}.onnx"
+    )
+
+
+@functools.lru_cache
+def make_quantile_spline_response(
+    filename=common.calib_filepaths["quantile_splines_file"], pix_only=False
+):
+    """Quantile-spline model of the muon response (wrem::QuantileSplineResponse), built
+    once per (filename, pix_only) and shared read-only between the helpers that use it.
+
+    The model file holds, per pixel class (muons with / without pixel hits),
+    generated eta bin and charge, the spline coefficients of the quantile
+    function Q(t, pt) = m(pt) + sum_r u_r(pt) v_r(t), and the pixel-less
+    fraction as a function of pt. By default the response of all muons (the
+    mixture of the two classes) is used; pix_only selects the response of
+    muons with pixel hits, for selections that require them.
+    """
+    z = np.load(filename, allow_pickle=False)
+    variant = str(z["variants"][0])
+
+    def vec(arr, ctype="double"):
+        dtype = np.float64 if ctype == "double" else np.int32
+        return ROOT.std.vector[ctype](
+            np.ascontiguousarray(arr, dtype=dtype).ravel().tolist()
+        )
+
+    def class_input(name):
+        ranks = [int(r) for r in z[f"ranks_{name}_{variant}"]]
+        if len(ranks) != 1:
+            raise ValueError(
+                f"{filename}: expected one rank for class {name}, found {ranks}"
+            )
+        prefix = f"{name}_{variant}_r{ranks[0]}_"
+        key = f"{name}_junction_margin"
+        inp = ROOT.wrem.QuantileSplineClassInput()
+        inp.rank = ranks[0]
+        inp.margin = float(z[key] if key in z.files else z["junction_margin"])
+        inp.pknots = vec(z[f"{name}_pknots"])
+        inp.ok = vec(z[prefix + "ok"], "int")
+        inp.nt = vec(z[prefix + "nt"], "int")
+        for field in ("tknots", "V", "U", "M", "T", "prange", "Tcoef"):
+            setattr(inp, field, vec(np.nan_to_num(z[prefix + field])))
+        return inp
+
+    response = ROOT.wrem.QuantileSplineResponse(
+        vec(z["eta_edges"]),
+        class_input("pix"),
+        class_input("nopix"),
+        vec(z["frac_pknots"]),
+        vec(z["frac_coef"]),
+        float(z["kappa_max"]),
+        pix_only,
+    )
+    logger.info(
+        f"Muon response from quantile splines: {filename}"
+        + (" (muons with pixel hits)" if pix_only else "")
+    )
+    return ROOT.wrem.make_shared_quantile_spline_response(ROOT.std.move(response))
+
+
+def make_quantile_spline_response_helper(
+    filename=common.calib_filepaths["quantile_splines_file"], pix_only=False
+):
+    """Per-muon response weights (dweightdscale, dweightdsigmasq) from the
+    quantile-spline model of the muon response (make_quantile_spline_response), a
+    drop-in for wrem::SplinesDifferentialWeightsHelper."""
+    return ROOT.wrem.QuantileSplineDifferentialWeightsHelper(
+        make_quantile_spline_response(filename, pix_only)
+    )
+
+
+def make_response_weight_helper(args):
+    """Helper of the per-muon response weights behind
+    --muonScaleVariation smearingWeightsSplines."""
+    if getattr(args, "muonResponseSplines", "legacy") == "quantile":
+        return make_quantile_spline_response_helper(
+            pix_only=getattr(args, "requirePixelHits", False)
+        )
+    return ROOT.wrem.SplinesDifferentialWeightsHelper(
+        common.calib_filepaths["tflite_file"]
     )
 
 
@@ -499,7 +582,9 @@ def add_resolution_uncertainty(
 
     # The ONNX-backed helper needs the full gen-matched (reco/gen
     # pt/η/φ/charge) tuple plus muon_source for the network's y/c.
-    # The analytic helper keeps its compact (recoPt, recoEta,
+    # The parametrized spline helper needs the reco charge and the gen
+    # pt/η/charge in addition to the response weights (exact first-order
+    # weights); the binned helper keeps the compact (recoPt, recoEta,
     # response_weight) signature. Routing is by C++ class so it stays
     # in sync with the helper type itself rather than a separate marker.
     if _is_onnx_reweight_helper(smearing_uncertainty_helper):
@@ -514,6 +599,21 @@ def add_resolution_uncertainty(
             f"{reco_sel_GF}_genPhi",
             f"{reco_sel_GF}_genCharge",
             f"{reco_sel_GF}_muon_source",
+            "nominal_weight",
+        ]
+    elif type(smearing_uncertainty_helper).__cpp_name__.startswith(
+        "wrem::SmearingUncertaintyHelperParametrized"
+    ):
+        # exact first-order weights: they need the generated curvature in
+        # addition to the response weights
+        cols = [
+            f"{reco_sel_GF}_recoPt",
+            f"{reco_sel_GF}_recoEta",
+            f"{reco_sel_GF}_recoCharge",
+            f"{reco_sel_GF}_genPt",
+            f"{reco_sel_GF}_genEta",
+            f"{reco_sel_GF}_genCharge",
+            f"{reco_sel_GF}_response_weight",
             "nominal_weight",
         ]
     else:
@@ -542,6 +642,583 @@ def add_resolution_uncertainty(
     results.append(muonResolutionSyst_responseWeights)
 
     return df
+
+
+FOLDED_NOMINAL_SUFFIX = "muonResponseFolded_nominal"
+FOLDED_MATCHED_SUFFIX = "muonResponseFolded_matched"
+FOLDED_NOMINAL = f"nominal_{FOLDED_NOMINAL_SUFFIX}"
+FOLDED_MATCHED = f"nominal_{FOLDED_MATCHED_SUFFIX}"
+
+_W_FOLDED_AXIS_KINDS = {
+    "pt": 0,  # FoldedWAxisKind::PT
+    "mt": 1,  # FoldedWAxisKind::MT
+    "relIso": 2,  # FoldedWAxisKind::RELISO
+    "passMT": 3,  # FoldedWAxisKind::PASSMT
+    "passIso": 4,  # FoldedWAxisKind::PASSISO
+}
+
+_W_FOLDED_CONST_AXES = frozenset(
+    {
+        "eta",
+        "charge",
+        "phi",
+        "dxybs",
+        "nRecoVtx",
+        "run",
+        "toys",
+        "ut",
+        "utAngleSign",
+        "passTrigger",
+        "acceptance",
+        common.mc_stat_fold_axis_name,
+    }
+)
+
+_Z_FOLDED_AXIS_KINDS = {
+    "mll": 0,  # FoldedZAxisKind::MLL
+    "ptll": 1,  # FoldedZAxisKind::PTLL
+    "yll": 2,  # FoldedZAxisKind::YLL
+    "absYll": 3,  # FoldedZAxisKind::ABSYLL
+    "firstMuons_pt0": 4,  # FoldedZAxisKind::PT_FIRST
+    "secondMuons_pt0": 5,  # FoldedZAxisKind::PT_SECOND
+    "trigMuons_pt0": 4,  # FoldedZAxisKind::PT_FIRST
+    "nonTrigMuons_pt0": 5,  # FoldedZAxisKind::PT_SECOND
+    "ptMinus": 6,  # FoldedZAxisKind::PT_MINUS
+    "ptPlus": 7,  # FoldedZAxisKind::PT_PLUS
+}
+
+_Z_FOLDED_CONST_AXES = frozenset(
+    {
+        "etaPlus",
+        "etaMinus",
+        "absEtaPlus",
+        "absEtaMinus",
+        "etaAbsEta",
+        "etaRegionSign",
+        "etaRegionRange",
+        "etaSum",
+        "etaDiff",
+        "trigMuons_eta0",
+        "trigMuons_abseta0",
+        "trigMuons_charge0",
+        "nonTrigMuons_eta0",
+        "nonTrigMuons_abseta0",
+        "nonTrigMuons_charge0",
+        "firstMuons_eta0",
+        "firstMuons_abseta0",
+        "firstMuons_charge0",
+        "secondMuons_eta0",
+        "secondMuons_abseta0",
+        "secondMuons_charge0",
+        "massVgen",
+        "ewMll",
+        "ewMlly",
+        "ewLogDeltaM",
+        "run",
+        "nRecoVtx",
+        "toys",
+        "sample_split",
+        "jackknife_sample",
+        "acceptance",
+        common.mc_stat_fold_axis_name,
+    }
+)
+
+
+def _is_folded_const_axis(name, const_axes):
+    return name in const_axes or name.endswith(("Gen", "gen"))
+
+
+class FoldedResponseHelpers:
+    """Helpers of the generalized folded muon response templates (muon_response_folding.hpp):
+    shared quantile-spline response model, FoldedNominalHelper, and one folded helper per
+    variation family. Family names are stored without a channel prefix (e.g.
+    'muonResolutionSyst_responseWeights' -> 'muonResolutionSyst_folded'); mirrored families
+    (scale) have a trailing downUpVar axis whose down entry is the mirror image of the folded
+    up change."""
+
+    def __init__(self, response_helper, nominal, ipw, pwindow_floor, n_legs=1):
+        self.response_helper = response_helper
+        self.nominal = nominal
+        self.ipw = bool(ipw)
+        self.pwindow_floor = float(pwindow_floor)
+        self.n_legs = int(n_legs)
+        self.families = []
+
+    def add_family(self, point_name, helper, tensor_axes, mirrored):
+        if point_name.startswith("nominal_"):
+            point_name = point_name[len("nominal_") :]
+        if not point_name.endswith("_responseWeights"):
+            raise ValueError(f"unexpected point-weight histogram name {point_name}")
+        folded_name = point_name[: -len("_responseWeights")] + "_folded"
+        self.families.append((point_name, folded_name, helper, tensor_axes, mirrored))
+
+
+def make_folded_response_helpers(
+    response_helper,
+    resolution_helper=None,
+    scale_helpers={},
+    ipw=True,
+    pwindow_floor=0.05,
+    n_legs=1,
+):
+    """FoldedResponseHelpers for the quantile-spline response model of `response_helper`
+    (wrem::QuantileSplineDifferentialWeightsHelper, shared read-only), with the resolution
+    variations of `resolution_helper` (wrem::SmearingUncertaintyHelperParametrized) and the
+    scale variations of `scale_helpers` ({point-weight histogram name:
+    wrem::JpsiCorrectionsUncHelperSplines}). With ipw, each contributing muon leg is divided
+    by its probability to fall inside the acceptance window, floored at pwindow_floor.
+    """
+    if (
+        type(response_helper).__cpp_name__
+        != "wrem::QuantileSplineDifferentialWeightsHelper"
+    ):
+        raise ValueError(
+            "The folded templates need the quantile-spline response model "
+            "(--muonResponseSplines quantile)"
+        )
+    res = FoldedResponseHelpers(
+        response_helper,
+        ROOT.wrem.FoldedNominalHelper(),
+        ipw=ipw,
+        pwindow_floor=pwindow_floor,
+        n_legs=n_legs,
+    )
+    if resolution_helper is not None:
+        if not type(resolution_helper).__cpp_name__.startswith(
+            "wrem::SmearingUncertaintyHelperParametrized"
+        ):
+            raise ValueError(
+                "The folded resolution templates need the parametrized resolution "
+                "variations (--muonScaleVariation smearingWeightsSplines)"
+            )
+        (axis_var,) = resolution_helper.tensor_axes
+        helper = ROOT.wrem.FoldedResolutionHelper[
+            axis_var.size, type(resolution_helper)
+        ](resolution_helper)
+        res.add_family(
+            "muonResolutionSyst_responseWeights",
+            helper,
+            resolution_helper.tensor_axes,
+            False,
+        )
+    for name, scale_helper in scale_helpers.items():
+        if not type(scale_helper).__cpp_name__.startswith(
+            "wrem::JpsiCorrectionsUncHelperSplines"
+        ):
+            raise ValueError(
+                f"The folded scale templates need the spline scale helpers, got "
+                f"{type(scale_helper).__cpp_name__} for {name}"
+            )
+        axes = list(scale_helper.tensor_axes)
+        if axes[-1].name != "downUpVar":
+            raise ValueError(f"{name}: expected a trailing downUpVar axis")
+        helper = ROOT.wrem.FoldedScaleHelper[type(scale_helper)](scale_helper)
+        res.add_family(name, helper, axes, True)
+    logger.info(
+        "Folded muon response templates: "
+        + ", ".join(f[1] for f in res.families)
+        + (f" (inverse-probability weight, floor {pwindow_floor})" if ipw else "")
+    )
+    return res
+
+
+def _cpp_axis_edges(axes_dep):
+    vec_vec = ROOT.std.vector["std::vector<double>"]()
+    for ax in axes_dep:
+        edges = ROOT.std.vector["double"]()
+        if hasattr(ax, "edges"):
+            for e in np.asarray(ax.edges, dtype=np.float64):
+                edges.push_back(float(e))
+        vec_vec.push_back(edges)
+    return vec_vec
+
+
+def _book_folded_hists_from_traj(
+    df,
+    axes,
+    cols,
+    dep_indices,
+    results,
+    folded,
+    traj_col,
+    base_name="nominal",
+    storage_type=hist.storage.Double(),
+):
+    prefix = f"{base_name}_foldedResponse"
+    matched_col = f"{prefix}_matchedWeight"
+    df = df.Define(
+        matched_col,
+        f"wrem::folded_matched_weight({traj_col}, nominal_weight)",
+    )
+    results.append(
+        df.HistoBoost(
+            f"{base_name}_{FOLDED_MATCHED_SUFFIX}",
+            axes,
+            [*cols, matched_col],
+            storage=hist.storage.Double(),
+        )
+    )
+    folded_cols = list(cols)
+    for a_idx, ax_pos in enumerate(dep_indices):
+        obs_col = f"{prefix}_obs{a_idx}"
+        df = df.Define(obs_col, f"wrem::folded_obs({traj_col}, {a_idx})")
+        folded_cols[ax_pos] = obs_col
+
+    nom_col = f"{prefix}_nominal"
+    df = df.Define(nom_col, folded.nominal, [traj_col])
+    results.append(
+        df.HistoBoost(
+            f"{base_name}_{FOLDED_NOMINAL_SUFFIX}",
+            axes,
+            [*folded_cols, nom_col],
+            storage=hist.storage.Double(),
+        )
+    )
+    for point_name, folded_name, helper, tensor_axes, mirrored in folded.families:
+        col = f"{prefix}_{folded_name}_delta"
+        df = df.Define(col, helper, [traj_col])
+        var_axes = list(tensor_axes[:-1]) if mirrored else list(tensor_axes)
+        results.append(
+            df.HistoBoost(
+                f"{base_name}_{folded_name}_delta",
+                axes,
+                [*folded_cols, col],
+                tensor_axes=var_axes,
+                storage=storage_type,
+            )
+        )
+    return df
+
+
+def add_folded_response_hists(
+    df,
+    axes,
+    cols,
+    results,
+    folded,
+    reco_sel_GF,
+    pt_range,
+    single_muon="goodMuons",
+    mtw_min=40.0,
+    iso_thresh=0.15,
+    mt_fixed_recoil=True,
+    base_name="nominal",
+    storage_type=hist.storage.Double(),
+):
+    """Book the generalized folded templates of the single selected W muon `single_muon`,
+    mapping every muon-pT-dependent axis in `axes` (pt, mt at fixed hadronic recoil u_T,
+    relIso = I_abs / pT, passMT, passIso) simultaneously along the 1D momentum trajectory.
+    `convert_folded_response_hists` turns them into the final templates after the event loop.
+    """
+    if folded is None:
+        return df
+    unknown_axes = [
+        ax.name
+        for ax in axes
+        if ax.name not in _W_FOLDED_AXIS_KINDS
+        and not _is_folded_const_axis(ax.name, _W_FOLDED_CONST_AXES)
+    ]
+    if unknown_axes:
+        raise ValueError(
+            "add_folded_response_hists: unsupported axis(es) "
+            f"{unknown_axes} (not mapped along the muon pT trajectory and not "
+            "known muon-pT-independent); supported dependent axes are "
+            f"{sorted(_W_FOLDED_AXIS_KINDS)}"
+        )
+    dep_indices = []
+    dep_kinds = ROOT.std.vector["int"]()
+    dep_axes = []
+    for i, ax in enumerate(axes):
+        if ax.name in _W_FOLDED_AXIS_KINDS:
+            dep_indices.append(i)
+            dep_kinds.push_back(_W_FOLDED_AXIS_KINDS[ax.name])
+            dep_axes.append(ax)
+    if not dep_indices:
+        raise ValueError(
+            f"add_folded_response_hists: no muon-pT-dependent axis in {[a.name for a in axes]}"
+        )
+    traj_helper = ROOT.wrem.FoldedWTrajectoryHelper(
+        folded.response_helper,
+        float(pt_range[0]),
+        float(pt_range[1]),
+        dep_kinds,
+        _cpp_axis_edges(dep_axes),
+        float(mtw_min),
+        float(iso_thresh),
+        folded.ipw,
+        folded.pwindow_floor,
+        bool(mt_fixed_recoil),
+    )
+    prefix = f"{base_name}_foldedResponse"
+    df = df.Define(
+        f"{prefix}_idx",
+        f"wrem::position_in_selection({single_muon}, {reco_sel_GF})",
+    )
+    df = df.Define(f"{prefix}_matched", f"{prefix}_idx >= 0")
+    for var, ctype in (
+        ("genPt", "float"),
+        ("genEta", "float"),
+        ("genCharge", "int"),
+    ):
+        df = df.Define(
+            f"{prefix}_{var}",
+            f"{prefix}_matched ? {ctype}({reco_sel_GF}_{var}[{prefix}_idx]) : {ctype}(0)",
+        )
+    df = df.Define(f"{prefix}_metPt", "static_cast<double>(MET_corr_rec_pt)")
+    df = df.Define(f"{prefix}_metPhi", "static_cast<double>(MET_corr_rec_phi)")
+    df = df.Define(f"{prefix}_relIso", f"static_cast<float>({single_muon}_relIso0)")
+    traj_col = f"{prefix}_traj"
+    df = df.Define(
+        traj_col,
+        traj_helper,
+        [
+            f"{single_muon}_pt0",
+            f"{single_muon}_eta0",
+            f"{single_muon}_phi0",
+            f"{single_muon}_charge0",
+            f"{prefix}_matched",
+            f"{prefix}_genPt",
+            f"{prefix}_genEta",
+            f"{prefix}_genCharge",
+            f"{prefix}_metPt",
+            f"{prefix}_metPhi",
+            f"{prefix}_relIso",
+            "nominal_weight",
+        ],
+    )
+    return _book_folded_hists_from_traj(
+        df,
+        axes,
+        cols,
+        dep_indices,
+        results,
+        folded,
+        traj_col,
+        base_name=base_name,
+        storage_type=storage_type,
+    )
+
+
+def add_folded_response_hists_dilepton(
+    df,
+    axes,
+    cols,
+    results,
+    folded,
+    reco_sel_GF,
+    pt_range,
+    mass_range,
+    first_muon="trigMuons",
+    second_muon="nonTrigMuons",
+    iso_branch="Muon_vtxAgnPfRelIso04_all",
+    iso_modes=(1, 1),
+    iso_thresh=0.15,
+    base_name="nominal",
+    storage_type=hist.storage.Double(),
+):
+    """Book the generalized folded templates for dilepton Z events, folding both matched
+    legs in 1D (holding the partner leg fixed, exact to first order) across all dependent
+    axes present in `axes` (mll, ptll, yll, absYll, ptPlus, ptMinus, firstMuons_pt0,
+    secondMuons_pt0), clipped to the muon pT, dilepton mass, and per-leg isolation cuts.
+    """
+    if folded is None:
+        return df
+    unknown_axes = [
+        ax.name
+        for ax in axes
+        if ax.name not in _Z_FOLDED_AXIS_KINDS
+        and not _is_folded_const_axis(ax.name, _Z_FOLDED_CONST_AXES)
+    ]
+    if unknown_axes:
+        raise ValueError(
+            "add_folded_response_hists_dilepton: unsupported axis(es) "
+            f"{unknown_axes} (not mapped along the muon pT trajectory and not "
+            "known muon-pT-independent); supported dependent axes are "
+            f"{sorted(_Z_FOLDED_AXIS_KINDS)}"
+        )
+    dep_indices = []
+    dep_kinds = ROOT.std.vector["int"]()
+    dep_axes = []
+    for i, ax in enumerate(axes):
+        if ax.name in _Z_FOLDED_AXIS_KINDS:
+            dep_indices.append(i)
+            dep_kinds.push_back(_Z_FOLDED_AXIS_KINDS[ax.name])
+            dep_axes.append(ax)
+    if not dep_indices:
+        raise ValueError(
+            "add_folded_response_hists_dilepton: no muon-pT-dependent axis in "
+            f"{[a.name for a in axes]}"
+        )
+    traj_helper = ROOT.wrem.FoldedZTrajectoryHelper(
+        folded.response_helper,
+        float(pt_range[0]),
+        float(pt_range[1]),
+        float(mass_range[0]),
+        float(mass_range[1]),
+        dep_kinds,
+        _cpp_axis_edges(dep_axes),
+        int(iso_modes[0]),
+        int(iso_modes[1]),
+        float(iso_thresh),
+        folded.ipw,
+        folded.pwindow_floor,
+    )
+    prefix = f"{base_name}_foldedResponse"
+    for leg_i, leg_coll in ((1, first_muon), (2, second_muon)):
+        df = df.Define(
+            f"{prefix}_idx{leg_i}",
+            f"wrem::position_in_selection({leg_coll}, {reco_sel_GF})",
+        )
+        df = df.Define(f"{prefix}_matched{leg_i}", f"{prefix}_idx{leg_i} >= 0")
+        df = df.Define(
+            f"{prefix}_relIso{leg_i}",
+            f"float({iso_branch}[{leg_coll}][0])",
+        )
+        for var, ctype in (
+            ("genPt", "float"),
+            ("genEta", "float"),
+            ("genCharge", "int"),
+        ):
+            df = df.Define(
+                f"{prefix}_{var}{leg_i}",
+                f"{prefix}_matched{leg_i} ? {ctype}({reco_sel_GF}_{var}[{prefix}_idx{leg_i}]) : {ctype}(0)",
+            )
+    traj_col = f"{prefix}_traj"
+    df = df.Define(
+        traj_col,
+        traj_helper,
+        [
+            f"{first_muon}_pt0",
+            f"{first_muon}_eta0",
+            f"{first_muon}_phi0",
+            f"{first_muon}_charge0",
+            f"{prefix}_relIso1",
+            f"{prefix}_matched1",
+            f"{prefix}_genPt1",
+            f"{prefix}_genEta1",
+            f"{prefix}_genCharge1",
+            f"{second_muon}_pt0",
+            f"{second_muon}_eta0",
+            f"{second_muon}_phi0",
+            f"{second_muon}_charge0",
+            f"{prefix}_relIso2",
+            f"{prefix}_matched2",
+            f"{prefix}_genPt2",
+            f"{prefix}_genEta2",
+            f"{prefix}_genCharge2",
+            "nominal_weight",
+        ],
+    )
+    return _book_folded_hists_from_traj(
+        df,
+        axes,
+        cols,
+        dep_indices,
+        results,
+        folded,
+        traj_col,
+        base_name=base_name,
+        storage_type=storage_type,
+    )
+
+
+def folded_response_template(N, F, d, M, clip=(0.1, 10.0), n_legs=1):
+    """Folded templates from the nominal N, the folded nominal F, the folded changes d (trailing
+    variation axes) and the realised leg-weighted yield M of the contributing muons: the expected
+    per-leg shift dw_leg = clip(d / F, (clip[0] - 1) / n_legs, (clip[1] - 1) / n_legs) where
+    F > 0 (0 elsewhere), applied to M: N + dw_leg * M. For n_legs = 1 this is identical to
+    N + (clip(1 + d / F, *clip) - 1) * M; for n_legs = 2 (dilepton) it guarantees the full
+    two-leg template stays inside [clip[0], clip[1]] * N. Returns the templates, the number of
+    clipped (bin, variation) entries and the number of bins with M > 0 and F <= 0."""
+    nextra = np.ndim(d) - np.ndim(N)
+    N, F, M = (np.reshape(x, np.shape(x) + (1,) * nextra) for x in (N, F, M))
+    pos = F > 0
+    raw = np.divide(
+        d, F, out=np.zeros(np.broadcast_shapes(np.shape(d), F.shape)), where=pos
+    )
+    lo = (clip[0] - 1.0) / float(n_legs)
+    hi = (clip[1] - 1.0) / float(n_legs)
+    dw = np.where(pos, np.clip(raw, lo, hi), 0.0)
+    nclip = int(np.count_nonzero(pos & ((raw < lo) | (raw > hi))))
+    nbad = int(np.count_nonzero((M > 0) & ~pos))
+    return N + dw * M, nclip, nbad
+
+
+def _inner_var_values(hdelta, nnom_axes):
+    """Values of a folded delta histogram with flow bins kept on the nominal axes and inner
+    bins selected on the trailing variation axes."""
+    vals = hdelta.values(flow=True)
+    sl = [slice(None)] * nnom_axes
+    for ax in hdelta.axes[nnom_axes:]:
+        lo = 1 if ax.traits.underflow else 0
+        sl.append(slice(lo, lo + ax.size))
+    return vals[tuple(sl)]
+
+
+def convert_folded_response_hists(resultdict, folded, base_names=("nominal",)):
+    """Build the folded templates of every family of `folded` (FoldedResponseHelpers), with the
+    axes and meaning of the point-weight histograms, from the delta histograms of
+    add_folded_response_hists[_dilepton] (see folded_response_template; mirrored families: up
+    from +d, down from -d). The folded nominal is kept as <base_name>_muonResponseFolded_nominal
+    and the intermediate *_delta histograms are dropped."""
+    for proc, res in resultdict.items():
+        if not isinstance(res, dict):
+            continue
+        out = res.get("output", {})
+        for base_name in base_names:
+            nom_key = f"{base_name}_{FOLDED_NOMINAL_SUFFIX}"
+            mat_key = f"{base_name}_{FOLDED_MATCHED_SUFFIX}"
+            if nom_key not in out:
+                continue
+            hnom = out[base_name].get()
+            N = hnom.values(flow=True)
+            M = out[mat_key].get().values(flow=True)
+            F = out[nom_key].get().values(flow=True)
+            msgs = []
+            for (
+                point_name,
+                folded_name,
+                helper,
+                tensor_axes,
+                mirrored,
+            ) in folded.families:
+                key = f"{base_name}_{folded_name}_delta"
+                if key not in out:
+                    continue
+                d = _inner_var_values(out[key].get(), hnom.ndim)
+                if mirrored:
+                    if tensor_axes[-1].name != "downUpVar" or tensor_axes[-1].size != 2:
+                        raise ValueError(f"{point_name}: unexpected downUpVar axis")
+                    up, nclip_up, nbad = folded_response_template(
+                        N, F, d, M, n_legs=folded.n_legs
+                    )
+                    down, nclip_down, _ = folded_response_template(
+                        N, F, -d, M, n_legs=folded.n_legs
+                    )
+                    tmpl = np.stack([down, up], axis=-1)
+                    nclip = nclip_up + nclip_down
+                else:
+                    tmpl, nclip, nbad = folded_response_template(
+                        N, F, d, M, n_legs=folded.n_legs
+                    )
+                hout = hist.Hist(
+                    *hnom.axes, *tensor_axes, storage=hist.storage.Double()
+                )
+                view = hout.view(flow=True)
+                sl = [slice(None)] * hnom.ndim
+                for ax in tensor_axes:
+                    lo = 1 if ax.traits.underflow else 0
+                    sl.append(slice(lo, lo + ax.size))
+                view[tuple(sl)] = tmpl
+                out[f"{base_name}_{folded_name}"] = wums.ioutils.H5PickleProxy(hout)
+                del out[key]
+                msgs.append(f"{base_name}_{folded_name} {nclip} of {tmpl.size} clipped")
+            logger.info(
+                f"{proc} ({base_name}): folded templates, "
+                f"{int(np.count_nonzero((M > 0) & ~(F > 0)))} bins with realised muons but no "
+                "folded nominal; " + ", ".join(msgs)
+            )
 
 
 def make_muon_calibration_helper_single(
@@ -1440,6 +2117,7 @@ def define_matched_gen_muons_covMat(df, reco_sel="goodMuons"):
 
 
 # this returns the kinematic variables of a collection of GEN muons matching a subset of RECO muons
+# (0 for the RECO muons without a matched GEN particle)
 def define_matched_gen_muons_kinematics(
     df, reco_sel="goodMuons", kinematic_vars=["pt", "eta", "phi", "charge"]
 ):
@@ -1448,7 +2126,7 @@ def define_matched_gen_muons_kinematics(
             var = "pdgId"
         df = df.Define(
             f"{reco_sel}_gen{var.capitalize()}",
-            f"ROOT::VecOps::Take(GenPart_{var}, Muon_genPartIdx[{reco_sel}]);",
+            f"wrem::takeGenPartOrDefault(GenPart_{var}, ROOT::VecOps::RVec<int>(Muon_genPartIdx[{reco_sel}]));",
         )
         if var == "pdgId":
             df = df.Define(
@@ -2029,10 +2707,56 @@ def define_passthrough_corrections_jpsi_calibration_ntuples(df):
     return df
 
 
+PIXEL_MULTIPLICITY_WEIGHTS = ["response", "flag", "both"]
+
+
 def make_pixel_multiplicity_helpers(
     filename=f"{common.data_dir}/calibration/pixelcorr.pkl.lz4",
     reverse_variations=False,
+    weights="flag",
+    response_filename=common.calib_filepaths["quantile_splines_file"],
+    require_pixel_hits=False,
 ):
+    """Helpers of the pixel multiplicity correction (nominal weight, systematic and
+    statistical variations). Per trigger category, eta and charge, p0 is the fraction of
+    muons without a valid pixel hit in data and simulation, and the weights are
+    w0 = p0_data / p0_MC without a valid pixel hit and w1 = (1 - p0_data) / (1 - p0_MC)
+    with one. The systematic variations apply the weights per eta bin and in all bins
+    (their inverse with reverse_variations, to undo the nominal weight when it is
+    applied); the statistical ones vary p0 by its uncertainty, relative to the nominal
+    weight.
+
+    weights: how a muon gets its weight.
+      - "flag": w0 or w1 by its own pixel-hit flag. The few percent of muons without a
+        valid pixel hit carry a weight far from one, and the binomial fluctuation of
+        their number dominates the variation templates.
+      - "response": the expectation of that weight given the generated kinematics and
+        the response q = (q/p)_reco / (q/p)_gen of the muon, w = (1 - f0) w1 + f0 w0,
+        with the probability f0 of no valid pixel hit from the quantile-spline response
+        model (response_filename, see QuantileSplineResponse::prob_nopix). Muons without
+        a generated match, with a charge flip or without a probability keep their flag
+        weight. The reversed systematic variations are the inverse of the varied
+        response-based weight, the statistical ones its ratio to the nominal one, so that
+        they undo / replace the response-based nominal weight as the flag ones do theirs.
+      - "both": "response", and the variations with the "flag" weights in addition, as
+        the attribute `flag_helper` of the variation helpers (booked as
+        nominal_pixelMultiplicity{Syst,Stat}Flag by add_pixel_multiplicity_uncertainty).
+    With require_pixel_hits all selected muons have pixel hits: the flag weights are used
+    in place of the response-based ones.
+
+    The helpers carry `response` (bool) and the response-based ones `prob_helper`, the
+    helper of the probabilities f0 they take as input (define_pixel_multiplicity_cols,
+    define_pixel_multiplicity_cols_dimuon).
+    """
+    if weights not in PIXEL_MULTIPLICITY_WEIGHTS:
+        raise ValueError(f"Unknown pixel multiplicity weights '{weights}'")
+    response = weights in ["response", "both"]
+    if response and require_pixel_hits:
+        logger.info(
+            "All selected muons have pixel hits: pixel multiplicity weights by the pixel-hit flag"
+        )
+        response = False
+
     with lz4.frame.open(filename, "rb") as fin:
         res = pickle.load(fin)
 
@@ -2170,6 +2894,9 @@ def make_pixel_multiplicity_helpers(
         (1 - p0mvar) == 0.0, 1.0, (1.0 - p0dvar) / (1.0 - p0mvar)
     )
 
+    # absolute weights of the statistical variations, for the response-based helper
+    hvarstat_abs = hvarstat.copy()
+
     hvarstat.values(flow=True)[...] *= 1.0 / hnom.values(flow=True)[..., None]
 
     neta = axis_eta.size
@@ -2195,36 +2922,188 @@ def make_pixel_multiplicity_helpers(
     if ivar != nvar:
         raise ValueError("Incorrect number of variations")
 
+    # weights of the systematic variations, for the response-based helper
+    hvar_abs = hvar.copy()
+
     if reverse_variations:
         hvar.values(flow=True)[...] = 1.0 / hvar.values(flow=True)
 
-    hnom_cpp = narf.hist_to_pyroot_boost(hnom)
-    hvar_cpp = narf.hist_to_pyroot_boost(hvar, tensor_rank=1)
-    hvarstat_cpp = narf.hist_to_pyroot_boost(hvarstat, tensor_rank=1)
+    def flag_helpers():
+        hnom_cpp = narf.hist_to_pyroot_boost(hnom)
+        hvar_cpp = narf.hist_to_pyroot_boost(hvar, tensor_rank=1)
+        hvarstat_cpp = narf.hist_to_pyroot_boost(hvarstat, tensor_rank=1)
+        helper = ROOT.wrem.PixelMultiplicityHelper[type(hnom_cpp)](
+            ROOT.std.move(hnom_cpp)
+        )
+        helper_var = ROOT.wrem.PixelMultiplicityUncertaintyHelper[nvar, type(hvar_cpp)](
+            ROOT.std.move(hvar_cpp)
+        )
+        helper_varstat = ROOT.wrem.PixelMultiplicityUncertaintyHelper[
+            nvarstat, type(hvarstat_cpp)
+        ](ROOT.std.move(hvarstat_cpp))
+        return helper, helper_var, helper_varstat
 
-    helper = ROOT.wrem.PixelMultiplicityHelper[type(hnom_cpp)](ROOT.std.move(hnom_cpp))
-    helper_var = ROOT.wrem.PixelMultiplicityUncertaintyHelper[nvar, type(hvar_cpp)](
-        ROOT.std.move(hvar_cpp)
-    )
-    helper_varstat = ROOT.wrem.PixelMultiplicityUncertaintyHelper[
-        nvarstat, type(hvarstat_cpp)
-    ](ROOT.std.move(hvarstat_cpp))
+    def response_helpers():
+        hnom_cpp = narf.hist_to_pyroot_boost(hnom)
+        helper = ROOT.wrem.PixelMultiplicityResponseHelper[type(hnom_cpp)](
+            ROOT.std.move(hnom_cpp)
+        )
 
+        def uncertainty_helper(n, hflag, hvalues, relative):
+            hflag_cpp = narf.hist_to_pyroot_boost(hflag, tensor_rank=1)
+            hvalues_cpp = narf.hist_to_pyroot_boost(hvalues, tensor_rank=1)
+            hnom_cpp = narf.hist_to_pyroot_boost(hnom)
+            return ROOT.wrem.PixelMultiplicityResponseUncertaintyHelper[
+                n, type(hflag_cpp), type(hvalues_cpp), type(hnom_cpp)
+            ](
+                ROOT.std.move(hflag_cpp),
+                ROOT.std.move(hvalues_cpp),
+                ROOT.std.move(hnom_cpp),
+                relative,
+                reverse_variations and not relative,
+            )
+
+        helper_var = uncertainty_helper(nvar, hvar, hvar_abs, False)
+        helper_varstat = uncertainty_helper(nvarstat, hvarstat, hvarstat_abs, True)
+        prob_helper = ROOT.wrem.QuantileSplineNoPixelProbabilityHelper(
+            make_quantile_spline_response(response_filename, False)
+        )
+        logger.info(
+            f"Response-based pixel multiplicity weights, probabilities from {response_filename}"
+        )
+        for h in (helper, helper_var, helper_varstat):
+            h.prob_helper = prob_helper
+        return helper, helper_var, helper_varstat
+
+    helpers = response_helpers() if response else flag_helpers()
+    helper, helper_var, helper_varstat = helpers
+    for h in helpers:
+        h.response = response
+        if not response:
+            h.prob_helper = None
     helper_var.tensor_axes = [axis_var]
     helper_varstat.tensor_axes = [axis_varstat]
+
+    # the variations with the flag weights in addition, to book both
+    helper_var.flag_helper = None
+    helper_varstat.flag_helper = None
+    if weights == "both":
+        _, helper_var.flag_helper, helper_varstat.flag_helper = flag_helpers()
+        helper_var.flag_helper.tensor_axes = [axis_var]
+        helper_varstat.flag_helper.tensor_axes = [axis_varstat]
+        helper_var.flag_helper.response = False
+        helper_varstat.flag_helper.response = False
 
     return helper, helper_var, helper_varstat
 
 
-def define_pixel_multiplicity_cols_dimuon(df, cvh_name="cvhideal"):
-    """Inputs of the pixel multiplicity helpers for the non-triggering and the triggering
-    muon of the Z histmakers, from {nonTrig,trig}Muons_{eta,pt,charge}0 and
-    {nonTrig,trig}Muons_<cvh_name>NValidPixelHits0."""
+class PixelMultiplicityColumns:
+    """Input columns of the pixel multiplicity helpers: `flag` for the flag-based ones,
+    and with the probabilities f0 of no valid pixel hit (`prob`, None if not defined)
+    for the response-based ones."""
+
+    def __init__(self, flag, prob=None):
+        self.flag = flag
+        self.prob = prob
+
+    def of(self, helper):
+        """Columns that a helper of make_pixel_multiplicity_helpers takes"""
+        if not helper.response:
+            return self.flag
+        if self.prob is None:
+            raise ValueError(
+                "The response-based pixel multiplicity helpers need the probabilities of no valid pixel hit of the muons"
+            )
+        return [*self.flag, self.prob]
+
+
+def _gen_truth_muon_idx(reco_sel, require_prompt):
+    """Expression of the indices of the generator muons matched to the reco muons of the
+    mask reco_sel, as in filterRecoMuonsByGenTruth (-1 where none)"""
+    return (
+        f"wrem::genTruthMuonIdx({reco_sel}, Muon_genPartIdx, GenPart_pdgId, "
+        f"GenPart_statusFlags, GenPart_status, {'true' if require_prompt else 'false'})"
+    )
+
+
+def _define_pixel_multiplicity_prob(df, prefix, prob_helper):
+    """Probabilities of no valid pixel hit of the muons with the reco kinematics
+    {prefix}_{pt,eta,charge} and the indices of their generator match
+    {prefix}_pixelGenIdx; -1 where there is none"""
+    df = df.Define(
+        f"{prefix}_pixelGenPt",
+        f"wrem::matchedGenMuonVar({prefix}_pixelGenIdx, GenPart_pt)",
+    )
+    df = df.Define(
+        f"{prefix}_pixelGenEta",
+        f"wrem::matchedGenMuonVar({prefix}_pixelGenIdx, GenPart_eta)",
+    )
+    df = df.Define(
+        f"{prefix}_pixelGenCharge",
+        f"wrem::matchedGenMuonCharge({prefix}_pixelGenIdx, GenPart_pdgId)",
+    )
+    df = df.Define(
+        f"{prefix}_probNoValidPixelHit",
+        prob_helper,
+        [
+            f"{prefix}_pt",
+            f"{prefix}_eta",
+            f"{prefix}_charge",
+            f"{prefix}_pixelGenPt",
+            f"{prefix}_pixelGenEta",
+            f"{prefix}_pixelGenCharge",
+        ],
+    )
+    return df, f"{prefix}_probNoValidPixelHit"
+
+
+def define_pixel_multiplicity_cols(
+    df, reco_sel="goodMuons", cvh_name="cvhideal", prob_helper=None, require_prompt=True
+):
+    """Inputs of the pixel multiplicity helpers (PixelMultiplicityColumns) for the muons
+    of the mask reco_sel, all taken as triggering muons (W histmaker), from
+    {reco_sel}_{eta,pt,charge} and Muon_<cvh_name>NValidPixelHits. With prob_helper (that
+    of the response-based helpers), also their probabilities of no valid pixel hit, from
+    their generator match as in filterRecoMuonsByGenTruth (prompt if require_prompt)."""
+    df = df.Define(
+        f"{reco_sel}_{cvh_name}NValidPixelHits",
+        f"Muon_{cvh_name}NValidPixelHits[{reco_sel}]",
+    )
+    df = df.Define(
+        f"{reco_sel}_triggerCat",
+        f"ROOT::VecOps::RVec<wrem::TriggerCat>({reco_sel}_eta.size(), wrem::TriggerCat::triggering)",
+    )
+    cols = PixelMultiplicityColumns(
+        flag=[
+            f"{reco_sel}_triggerCat",
+            f"{reco_sel}_eta",
+            f"{reco_sel}_pt",
+            f"{reco_sel}_charge",
+            f"{reco_sel}_{cvh_name}NValidPixelHits",
+        ]
+    )
+    if prob_helper is not None:
+        df = df.Define(
+            f"{reco_sel}_pixelGenIdx", _gen_truth_muon_idx(reco_sel, require_prompt)
+        )
+        df, cols.prob = _define_pixel_multiplicity_prob(df, reco_sel, prob_helper)
+    return df, cols
+
+
+def define_pixel_multiplicity_cols_dimuon(
+    df, cvh_name="cvhideal", prob_helper=None, require_prompt=True
+):
+    """Inputs of the pixel multiplicity helpers (PixelMultiplicityColumns) for the
+    non-triggering and the triggering muon of the Z histmakers, from
+    {nonTrig,trig}Muons_{eta,pt,charge}0 and {nonTrig,trig}Muons_<cvh_name>NValidPixelHits0.
+    With prob_helper (that of the response-based helpers), also their probabilities of no
+    valid pixel hit, from their generator match as in filterRecoMuonsByGenTruth (prompt
+    if require_prompt)."""
     df = df.DefinePerSample(
         "MuonNonTrigTrig_triggerCat",
         "ROOT::VecOps::RVec<wrem::TriggerCat>{wrem::TriggerCat::nonTriggering, wrem::TriggerCat::triggering}",
     )
-    cols = ["MuonNonTrigTrig_triggerCat"]
+    flag_cols = ["MuonNonTrigTrig_triggerCat"]
     for var, cpp_type in [
         ("eta", "float"),
         ("pt", "float"),
@@ -2235,7 +3114,18 @@ def define_pixel_multiplicity_cols_dimuon(df, cvh_name="cvhideal"):
             f"MuonNonTrigTrig_{var}",
             f"ROOT::VecOps::RVec<{cpp_type}>{{nonTrigMuons_{var}0, trigMuons_{var}0}}",
         )
-        cols.append(f"MuonNonTrigTrig_{var}")
+        flag_cols.append(f"MuonNonTrigTrig_{var}")
+    cols = PixelMultiplicityColumns(flag=flag_cols)
+    if prob_helper is not None:
+        df = df.Define(
+            "MuonNonTrigTrig_pixelGenIdx",
+            "ROOT::VecOps::RVec<int>{"
+            f"{_gen_truth_muon_idx('nonTrigMuons', require_prompt)}[0], "
+            f"{_gen_truth_muon_idx('trigMuons', require_prompt)}[0]}}",
+        )
+        df, cols.prob = _define_pixel_multiplicity_prob(
+            df, "MuonNonTrigTrig", prob_helper
+        )
     return df, cols
 
 
@@ -2250,23 +3140,29 @@ def add_pixel_multiplicity_uncertainty(
     storage_type=hist.storage.Double(),
 ):
     """Variations of the pixel multiplicity correction, with the helpers of
-    make_pixel_multiplicity_helpers: systematic, and statistical if helper_stat is given.
+    make_pixel_multiplicity_helpers and the columns (PixelMultiplicityColumns) of
+    define_pixel_multiplicity_cols[_dimuon]: systematic, and statistical if helper_stat is
+    given. Helpers that carry a `flag_helper` (weights "both") book the variations with the
+    flag weights in addition, as nominal_pixelMultiplicity{Syst,Stat}Flag.
     """
     for name, helper in [("Syst", helper_syst), ("Stat", helper_stat)]:
         if helper is None:
             continue
-        df = df.Define(
-            f"nominal_pixelMultiplicity{name}_tensor",
-            helper,
-            [*pixel_multiplicity_cols, "nominal_weight"],
-        )
-        results.append(
-            df.HistoBoost(
-                f"nominal_pixelMultiplicity{name}",
-                axes,
-                [*nominal_cols, f"nominal_pixelMultiplicity{name}_tensor"],
-                tensor_axes=helper.tensor_axes,
-                storage=storage_type,
+        for suffix, h in [("", helper), ("Flag", getattr(helper, "flag_helper", None))]:
+            if h is None:
+                continue
+            df = df.Define(
+                f"nominal_pixelMultiplicity{name}{suffix}_tensor",
+                h,
+                [*pixel_multiplicity_cols.of(h), "nominal_weight"],
             )
-        )
+            results.append(
+                df.HistoBoost(
+                    f"nominal_pixelMultiplicity{name}{suffix}",
+                    axes,
+                    [*nominal_cols, f"nominal_pixelMultiplicity{name}{suffix}_tensor"],
+                    tensor_axes=h.tensor_axes,
+                    storage=storage_type,
+                )
+            )
     return df

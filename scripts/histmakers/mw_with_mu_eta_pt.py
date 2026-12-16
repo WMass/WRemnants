@@ -5,6 +5,7 @@ from wums import logging
 
 analysis_label = common.analysis_label(os.path.basename(__file__))
 parser, initargs = parsing.common_parser(analysis_label)
+parsing.add_muon_response_folded_args(parser)
 
 import math
 
@@ -193,6 +194,16 @@ if args.useRefinedVeto and args.useGlobalOrTrackerVeto:
 
 if args.dxybsVeto > 0 and args.dxybsVeto < args.dxybs:
     raise ValueError("When using together '--dxybsVeto X --dxybs Y' it must be X > Y.")
+
+if args.muonResponseFolded and (
+    args.muonScaleVariation != "smearingWeightsSplines"
+    or args.muonResponseSplines != "quantile"
+    or args.noSmearing
+):
+    raise ValueError(
+        "Option --muonResponseFolded needs '--muonScaleVariation smearingWeightsSplines' "
+        "and '--muonResponseSplines quantile' (and the smearing, no --noSmearing)."
+    )
 
 if args.unfolding or args.theoryAgnostic:
     if args.theoryAgnostic:
@@ -610,7 +621,7 @@ calib_filepaths = common.calib_filepaths
 closure_filepaths = common.closure_filepaths
 
 diff_weights_helper = (
-    ROOT.wrem.SplinesDifferentialWeightsHelper(calib_filepaths["tflite_file"])
+    muon_calibration.make_response_weight_helper(args)
     if (args.muonScaleVariation == "smearingWeightsSplines" or args.validationHists)
     else None
 )
@@ -672,12 +683,32 @@ bias_helper = (
     muon_calibration.make_muon_bias_helpers(args) if args.biasCalibration else None
 )
 
+folded_response_helpers = (
+    muon_calibration.make_folded_response_helpers(
+        diff_weights_helper,
+        resolution_helper=smearing_uncertainty_helper,
+        scale_helpers={
+            "muonScaleSyst_responseWeights": jpsi_crctn_data_unc_helper,
+            "muonScaleClosSyst_responseWeights": closure_unc_helper,
+            "muonScaleClosASyst_responseWeights": closure_unc_helper_A,
+            "muonScaleClosMSyst_responseWeights": closure_unc_helper_M,
+        },
+        ipw=args.muonResponseFoldedPWindowFloor > 0,
+        pwindow_floor=max(args.muonResponseFoldedPWindowFloor, 0.0),
+        n_legs=1,
+    )
+    if args.muonResponseFolded
+    else None
+)
+
 (
     pixel_multiplicity_helper,
     pixel_multiplicity_uncertainty_helper,
     pixel_multiplicity_uncertainty_helper_stat,
 ) = muon_calibration.make_pixel_multiplicity_helpers(
-    reverse_variations=args.reweightPixelMultiplicity
+    reverse_variations=args.reweightPixelMultiplicity,
+    weights=args.pixelMultiplicityWeights,
+    require_pixel_hits=args.requirePixelHits,
 )
 
 
@@ -1420,28 +1451,19 @@ def build_graph(df, dataset):
         df = df.Define("goodMuons_eta", "Muon_correctedEta[goodMuons]")
         df = df.Define("goodMuons_pt", "Muon_correctedPt[goodMuons]")
         df = df.Define("goodMuons_charge", "Muon_correctedCharge[goodMuons]")
-        df = df.Define(
-            f"goodMuons_{cvhName}NValidPixelHits",
-            f"Muon_{cvhName}NValidPixelHits[goodMuons]",
+        df, pixel_multiplicity_cols = muon_calibration.define_pixel_multiplicity_cols(
+            df,
+            "goodMuons",
+            cvhName,
+            prob_helper=pixel_multiplicity_helper.prob_helper,
+            require_prompt=require_prompt,
         )
-        df = df.Define(
-            "goodMuons_triggerCat",
-            "ROOT::VecOps::RVec<wrem::TriggerCat>(goodMuons_eta.size(), wrem::TriggerCat::triggering)",
-        )
-
-        pixel_multiplicity_cols = [
-            "goodMuons_triggerCat",
-            "goodMuons_eta",
-            "goodMuons_pt",
-            "goodMuons_charge",
-            f"goodMuons_{cvhName}NValidPixelHits",
-        ]
 
         if args.reweightPixelMultiplicity:
             df = df.Define(
                 "weight_pixel_multiplicity",
                 pixel_multiplicity_helper,
-                pixel_multiplicity_cols,
+                pixel_multiplicity_cols.of(pixel_multiplicity_helper),
             )
             weight_expr += "*weight_pixel_multiplicity"
 
@@ -2606,6 +2628,19 @@ def build_graph(df, dataset):
                     reco_sel_GF,
                     storage_type=storage_type,
                 )
+                # folded resolution and scale templates, from the same muons
+                df = muon_calibration.add_folded_response_hists(
+                    df,
+                    axes,
+                    cols,
+                    results,
+                    folded_response_helpers,
+                    reco_sel_GF,
+                    pt_range=(args.pt[1], args.pt[2]),
+                    mtw_min=mtw_min,
+                    iso_thresh=args.isolationThreshold,
+                    storage_type=storage_type,
+                )
                 if args.validationHists:
                     df = muon_validation.make_hists_for_muon_scale_var_weights(
                         df, axes, results, cols, cols_gen_smeared
@@ -2714,6 +2749,10 @@ else:
 
 for loop_datasets in dataset_sets:
     resultdict = narf.build_and_run(loop_datasets, build_graph)
+    if folded_response_helpers is not None:
+        muon_calibration.convert_folded_response_hists(
+            resultdict, folded_response_helpers
+        )
     if not args.onlyMainHistograms and args.muonScaleVariation == "smearingWeightsGaus":
         logger.debug("Apply smearingWeights")
         muon_calibration.transport_smearing_weights_to_reco(

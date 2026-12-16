@@ -4,6 +4,7 @@ from wremnants.utilities import binning, common, parsing, samples, theory_utils
 
 analysis_label = common.analysis_label(os.path.basename(__file__))
 parser, initargs = parsing.common_parser(analysis_label)
+parsing.add_muon_response_folded_args(parser)
 
 import math
 
@@ -213,6 +214,16 @@ datasets = getDatasets(
 )
 
 # dilepton invariant mass cuts
+if args.muonResponseFolded and (
+    args.muonScaleVariation != "smearingWeightsSplines"
+    or args.muonResponseSplines != "quantile"
+    or args.noSmearing
+):
+    raise ValueError(
+        "Option --muonResponseFolded needs '--muonScaleVariation smearingWeightsSplines' "
+        "and '--muonResponseSplines quantile' (and the smearing, no --noSmearing)."
+    )
+
 mass_min, mass_max = binning.get_default_mz_window()
 
 ewMassBins = binning.make_bw_binning(mass=91.1535, width=2.4932, initialStep=0.010)
@@ -516,7 +527,7 @@ vertex_helper = vertex.make_vertex_helper(era=era)
 calib_filepaths = common.calib_filepaths
 closure_filepaths = common.closure_filepaths
 diff_weights_helper = (
-    ROOT.wrem.SplinesDifferentialWeightsHelper(calib_filepaths["tflite_file"])
+    muon_calibration.make_response_weight_helper(args)
     if (args.muonScaleVariation == "smearingWeightsSplines" or args.validationHists)
     else None
 )
@@ -572,6 +583,24 @@ smearing_helper, smearing_uncertainty_helper = (
     )
 )
 
+folded_response_helpers = (
+    muon_calibration.make_folded_response_helpers(
+        diff_weights_helper,
+        resolution_helper=smearing_uncertainty_helper,
+        scale_helpers={
+            "muonScaleSyst_responseWeights": data_jpsi_crctn_unc_helper,
+            "muonScaleClosSyst_responseWeights": closure_unc_helper,
+            "muonScaleClosASyst_responseWeights": closure_unc_helper_A,
+            "muonScaleClosMSyst_responseWeights": closure_unc_helper_M,
+        },
+        ipw=args.muonResponseFoldedPWindowFloor > 0,
+        pwindow_floor=max(args.muonResponseFoldedPWindowFloor, 0.0),
+        n_legs=2,
+    )
+    if args.muonResponseFolded
+    else None
+)
+
 smearinggradhelper = muon_calibration.make_smearing_grad_helper()
 
 bias_helper = muon_calibration.make_muon_bias_helpers(args)
@@ -581,7 +610,9 @@ bias_helper = muon_calibration.make_muon_bias_helpers(args)
     pixel_multiplicity_uncertainty_helper,
     pixel_multiplicity_uncertainty_helper_stat,
 ) = muon_calibration.make_pixel_multiplicity_helpers(
-    reverse_variations=args.reweightPixelMultiplicity
+    reverse_variations=args.reweightPixelMultiplicity,
+    weights=args.pixelMultiplicityWeights,
+    require_pixel_hits=args.requirePixelHits,
 )
 
 if args.nToysMC > 0:
@@ -1049,14 +1080,19 @@ def build_graph(df, dataset):
 
         # prepare inputs for pixel multiplicity helpers
         df, pixel_multiplicity_cols = (
-            muon_calibration.define_pixel_multiplicity_cols_dimuon(df, cvhName)
+            muon_calibration.define_pixel_multiplicity_cols_dimuon(
+                df,
+                cvhName,
+                prob_helper=pixel_multiplicity_helper.prob_helper,
+                require_prompt="tau" not in dataset.name,
+            )
         )
 
         if args.reweightPixelMultiplicity:
             df = df.Define(
                 "weight_pixel_multiplicity",
                 pixel_multiplicity_helper,
-                pixel_multiplicity_cols,
+                pixel_multiplicity_cols.of(pixel_multiplicity_helper),
             )
             weight_expr += "*weight_pixel_multiplicity"
 
@@ -1598,6 +1634,24 @@ def build_graph(df, dataset):
                     df, axes, results, cols, smearing_uncertainty_helper, reco_sel_GF
                 )
 
+                if folded_response_helpers is not None:
+                    df = muon_calibration.add_folded_response_hists_dilepton(
+                        df,
+                        axes,
+                        cols,
+                        results,
+                        folded_response_helpers,
+                        reco_sel_GF,
+                        pt_range=(args.pt[1], args.pt[2]),
+                        mass_range=(mass_min, mass_max),
+                        first_muon="trigMuons",
+                        second_muon="nonTrigMuons",
+                        iso_branch=isoBranch,
+                        iso_modes=(args.muonIsolation[0], args.muonIsolation[1]),
+                        iso_thresh=isoThreshold,
+                        base_name="nominal",
+                    )
+
                 # pixel multiplicity uncertainties, only for the v9 CVH refit: the v15
                 # track fit fixes the pixel hit multiplicity
                 if args.nanoVersion == "v9":
@@ -1782,6 +1836,10 @@ def build_graph(df, dataset):
 
 logger.debug(f"Datasets are {[d.name for d in datasets]}")
 resultdict = narf.build_and_run(datasets[::-1], build_graph)
+if folded_response_helpers is not None:
+    muon_calibration.convert_folded_response_hists(
+        resultdict, folded_response_helpers, base_names=("nominal",)
+    )
 
 if not args.noScaleToData:
     scale_to_data(resultdict)
