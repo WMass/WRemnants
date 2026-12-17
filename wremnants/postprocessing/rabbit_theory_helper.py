@@ -1192,12 +1192,14 @@ class TheoryHelper(object):
             systAxes=[pdf_ax],
         )
         if self.pdf_from_corr:
+            pdf_names = (
+                theory_utils.pdfNamesSymHessian
+                if symHessian
+                else theory_utils.pdfNamesAsymHessian
+            )
             self.datagroups.addSystematic(
                 pdf_hist,
-                outNames=[""]
-                + theory_utils.pdfNamesAsymHessian(pdfInfo["entries"], pdfset=pdfName)[
-                    1:
-                ],
+                outNames=[""] + pdf_names(pdfInfo["entries"], pdfset=pdfName)[1:],
                 **pdf_args,
             )
         else:
