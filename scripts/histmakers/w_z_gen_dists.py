@@ -30,6 +30,14 @@ parser.add_argument(
     help="Skip the conversion of helicity helicity_xsecs to angular coeff fractions",
 )
 parser.add_argument(
+    "--massZgenBins",
+    type=float,
+    nargs="+",
+    default=[10, 60.0, 120.0, 13000],
+    help="Bin edges of the generator Z mass in the nominal and helicity cross section "
+    "histograms, e.g. '2 10' for the 2-10 GeV low-mass DY sample",
+)
+parser.add_argument(
     "--propagatePDFstoHelicity",
     action="store_true",
     help="Propagate PDF uncertainties to helicity xsecs",
@@ -109,6 +117,12 @@ parser.add_argument(
     action="store_true",
     help="Apply PDF reweighting using boson parameterized corrections",
 )
+parser.add_argument(
+    "--stitchingHists",
+    action="store_true",
+    help="Store the boson mass (preFSR and LHE) in fine bins vs. the LHE boson pT, with PDF "
+    "variations, to check the stitching of Z samples split in mass",
+)
 parser = parsing.set_parser_default(parser, "filterProcs", samples.vprocs)
 parser = parsing.set_parser_default(parser, "era", "13TeVGen")
 parser = parsing.set_parser_default(parser, "aggregateGroups", [])
@@ -175,7 +189,7 @@ axis_chargel_gen = hist.axis.Regular(
 
 # axis_massWgen = hist.axis.Variable([4.0, 13000.0], name="massVgen")
 axis_massWgen = hist.axis.Variable([0, 75, 80, 85, 120.0, 13000], name="massVgen")
-axis_massZgen = hist.axis.Variable([10, 60.0, 120.0, 13000], name="massVgen")
+axis_massZgen = hist.axis.Variable(args.massZgenBins, name="massVgen")
 
 theory_corrs = [*args.theoryCorr, *args.ewTheoryCorr]
 procsWithTheoryCorr = [d.name for d in datasets if d.name in samples.vprocs]
@@ -215,7 +229,9 @@ def build_graph(df, dataset):
     ]  # in samples.zprocs
 
     if isW or isZ:
-        helicity_smoothing_helpers = helicity_smoothing_helpers_procs[dataset.name[0]]
+        helicity_smoothing_helpers = theory_corrections.get_helicity_smoothing_helpers(
+            helicity_smoothing_helpers_procs, dataset.name
+        )
     else:
         helicity_smoothing_helpers = {}
 
@@ -412,6 +428,33 @@ def build_graph(df, dataset):
 
         nominal_axes += [axis_helicitygen]
         nominal_cols += ["helicity_idxs", "helicity_moments"]
+
+    if args.stitchingHists and isZ:
+        # across the generator mass boundaries of the DY samples (10 and 50 GeV); the LHE boson
+        # pT allows a common phase space with samples that have a generator cut on the Born pT
+        for col in ["massVgen", "massVlhe"]:
+            axes = [
+                hist.axis.Variable(binning.stitching_mass_edges, name=col),
+                binning.axis_ptVlhe_stitching,
+            ]
+            cols = [col, "ptVlhe"]
+            results.append(
+                df.HistoBoost(
+                    f"stitching_{col}",
+                    axes,
+                    [*cols, "nominal_weight"],
+                    storage=hist.storage.Weight(),
+                )
+            )
+            systematics.add_pdf_hists(
+                results,
+                df,
+                dataset.name,
+                axes,
+                cols,
+                args.pdfs,
+                base_name=f"stitching_{col}",
+            )
 
     if args.singleLeptonHists or args.fiducial:
         gen_levels = ["prefsr", "postfsr"]
