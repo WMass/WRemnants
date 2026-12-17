@@ -19,14 +19,19 @@ public:
   tensor_helper_helicity() {}
 
   value_type operator()(const pref_tensor &et, const hel_tensor &ht) {
-    constexpr std::array<Eigen::Index, Rank + 1> broadcastpref = {1, Dims...};
-    std::array<Eigen::Index, Rank + 1> broadcasthelicities;
-    broadcasthelicities[0] = nhelicity;
-    std::fill(broadcasthelicities.begin() + 1, broadcasthelicities.end(), 1);
-
-    auto shape3 = ht.reshape(broadcasthelicities).broadcast(broadcastpref);
-    auto shape4 = et.reshape(broadcastpref).broadcast(broadcasthelicities);
-    return shape3 * shape4;
+    value_type res;
+    const double *hd = ht.data();
+    const double *ed = et.data();
+    double *rd = res.data();
+    constexpr Eigen::Index ntail = (Dims * ...);
+    for (Eigen::Index j = 0; j < ntail; ++j) {
+      const double ej = ed[j];
+      double *rp = rd + j * nhelicity;
+      for (std::size_t h = 0; h < nhelicity; ++h) {
+        rp[h] = hd[h] * ej;
+      }
+    }
+    return res;
   }
 };
 
@@ -54,7 +59,7 @@ public:
                                 const CSVars &csvars) {
     // static_assert(nhelicity == NHELICITY);
     const auto angular = csAngularFactors(csvars);
-    const auto coeffs = base_t::get_tensor(mV, yV, ptV, qV);
+    const auto &coeffs = base_t::get_tensor(mV, yV, ptV, qV);
     helweight_tensor_t helWeights;
     double sum = 0.;
     for (unsigned int i = 0; i < NHELICITY; i++) {
