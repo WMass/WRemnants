@@ -934,6 +934,7 @@ def plot_parser():
             " ",
             "Preliminary",
             "Work in progress",
+            "Private work",
             "Internal",
             "Supplementary",
         ],
