@@ -213,7 +213,6 @@ datasets = getDatasets(
 
 # dilepton invariant mass cuts
 mass_min, mass_max = binning.get_default_mz_window()
-axis_mll_wide = hist.axis.Regular(200, 0, 200, name="mll")
 
 ewMassBins = binning.make_bw_binning(mass=91.1535, width=2.4932, initialStep=0.010)
 
@@ -803,13 +802,7 @@ def build_graph(df, dataset):
         "nonTrigMuons_passIso0", f"{isoBranch}[nonTrigMuons][0] < {isoThreshold}"
     )
 
-    # Keep the sidebands through the trigger selection and nominal weights for validation.
-    if args.noAuxiliaryHistograms:
-        df = muon_selections.select_z_candidate(df, mass_min, mass_max)
-    else:
-        df = muon_selections.select_z_candidate(
-            df, axis_mll_wide.edges[0], axis_mll_wide.edges[-1]
-        )
+    df = muon_selections.select_z_candidate(df, mass_min, mass_max)
 
     df = muon_selections.select_standalone_muons(
         df, dataset, args.trackerMuons, "trigMuons"
@@ -949,7 +942,12 @@ def build_graph(df, dataset):
 
     logger.debug(f"Define weights and store nominal histograms")
 
-    if not dataset.is_data:
+    if dataset.is_data:
+        if args.nToysMC > 0:
+            axes = [*axes, axis_toys]
+            cols = [*cols, "toyIdxs"]
+        results.append(df.HistoBoost("nominal", axes, cols))
+    else:
         df = df.Define("weight_pu", pileup_helper, ["Pileup_nTrueInt"])
         df = df.Define("weight_vtx", vertex_helper, ["GenVtx_z", "Pileup_nTrueInt"])
 
@@ -1076,34 +1074,6 @@ def build_graph(df, dataset):
             helicity_smoothing_helpers=helicity_smoothing_helpers,
         )
 
-    if not args.noAuxiliaryHistograms:
-        results.append(
-            df.HistoBoost("nominal_mllWide", [axis_mll_wide], ["mll", "nominal_weight"])
-        )
-        if not dataset.is_data:
-            df = df.Define(
-                "nominal_weight_noVP",
-                theory_corrections.build_weight_expr(
-                    df, exclude_weights=["dy_vacuum_polarization_weight"]
-                ),
-            )
-            results.append(
-                df.HistoBoost(
-                    "nominal_mllWide_noVP",
-                    [axis_mll_wide],
-                    ["mll", "nominal_weight_noVP"],
-                )
-            )
-
-        # All existing histograms use the standard Z mass window.
-        df = df.Filter(f"mll >= {mass_min} && mll < {mass_max}")
-
-    if dataset.is_data:
-        if args.nToysMC > 0:
-            axes = [*axes, axis_toys]
-            cols = [*cols, "toyIdxs"]
-        results.append(df.HistoBoost("nominal", axes, cols))
-    else:
         results.append(
             df.HistoBoost(
                 "weight",
