@@ -1501,16 +1501,8 @@ def calculate_matched_gen_muon_kinematics(df, reco_sel="goodMuons"):
 def define_matched_genSmeared_muon_kinematics(df, reco_sel="goodMuons"):
     df = df.Define(
         f"{reco_sel}_genSmearedQop",
-        (
-            f"ROOT::VecOps::RVec<double> res({reco_sel}_genQop.size());"
-            "for (int i = 0; i < res.size(); i++) {"
-            "    res[i] = wrem::smearGenQop("
-            f"        {reco_sel}_covMat[i],"
-            f"        {reco_sel}_genQop[i]"
-            "    );"
-            "}"
-            "return res;"
-        ),
+        f"wrem::smearGenQop(run, luminosityBlock, event, {reco_sel}, "
+        f"{reco_sel}_covMat, {reco_sel}_genQop)",
     )
     df = df.Define(
         f"{reco_sel}_genSmearedPt",
@@ -1894,7 +1886,13 @@ def transport_smearing_weights_to_reco(
                     *hist_gensmear.axes, storage=hist_gensmear.storage_type()
                 )
 
-                bin_ratio = hh.divideHists(hist_gensmear, nominal_gensmear)
+                # with MC-stat folds the ratio of the full sample, so that the
+                # folds of the transported variation sum to the one without folds
+                bin_ratio = hh.divideHists(
+                    common.sum_mc_stat_folds(hist_gensmear),
+                    common.sum_mc_stat_folds(nominal_gensmear),
+                )
+                bin_ratio = hh.broadcastSystHist(bin_ratio, hist_gensmear)
                 hist_reco = hh.multiplyHists(nominal_reco, bin_ratio)
                 proc_hists[reco_histname] = wums.ioutils.H5PickleProxy(hist_reco)
             else:
