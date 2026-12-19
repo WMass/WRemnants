@@ -306,7 +306,7 @@ public:
 
   // Note: no ``response_weights`` column -- the trained network supplies
   // the full multiplicative reweight, so the spline-based dweightdqop
-  // linearisation isn't consulted (and the SplinesDifferentialWeightsHelper
+  // linearisation isn't consulted (and the quantile-spline helper
   // doesn't need to be evaluated at all when this helper is in use).
   out_tensor_t
   operator()(const RVec<float> &recPts, const RVec<float> &recEtas,

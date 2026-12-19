@@ -10,7 +10,6 @@ import ROOT
 import uproot
 
 import narf
-import narf.tfliteutils
 import wums.ioutils
 from wremnants.utilities import binning, common, samples
 from wums import boostHistHelpers as hh
@@ -112,8 +111,7 @@ def make_quantile_spline_response_helper(
     filename=common.calib_filepaths["quantile_splines_file"], pix_only=False
 ):
     """Per-muon response weights (dweightdscale, dweightdsigmasq) from the
-    quantile-spline model of the muon response (make_quantile_spline_response), a
-    drop-in for wrem::SplinesDifferentialWeightsHelper."""
+    quantile-spline model of the response."""
     return ROOT.wrem.QuantileSplineDifferentialWeightsHelper(
         make_quantile_spline_response(filename, pix_only)
     )
@@ -122,12 +120,8 @@ def make_quantile_spline_response_helper(
 def make_response_weight_helper(args):
     """Helper of the per-muon response weights behind
     --muonScaleVariation smearingWeightsSplines."""
-    if getattr(args, "muonResponseSplines", "legacy") == "quantile":
-        return make_quantile_spline_response_helper(
-            pix_only=getattr(args, "requirePixelHits", False)
-        )
-    return ROOT.wrem.SplinesDifferentialWeightsHelper(
-        common.calib_filepaths["tflite_file"]
+    return make_quantile_spline_response_helper(
+        pix_only=getattr(args, "requirePixelHits", False)
     )
 
 
@@ -240,12 +234,11 @@ def make_jpsi_crctn_helpers(
         return mc_helper, data_helper
 
 
-def make_Z_non_closure_helpers(args, calib_filepaths, closure_filepaths):
+def make_Z_non_closure_helpers(args, closure_filepaths):
     smearing = not getattr(args, "noSmearing", False)
     parametrized_helper = (
         make_Z_non_closure_parametrized_helper(
             closure_filepaths["parametrized"],
-            calib_filepaths["tflite_file"],
             correlated=args.correlatedNonClosureNP,
             scale_var_method=args.muonScaleVariation,
             smearing=smearing,
@@ -263,7 +256,6 @@ def make_Z_non_closure_helpers(args, calib_filepaths, closure_filepaths):
     binned_helper = (
         make_Z_non_closure_binned_helper(
             closure_filepaths["binned"],
-            calib_filepaths["tflite_file"],
             correlated=args.correlatedNonClosureNP,
             scale_var_method=args.muonScaleVariation,
             smearing=smearing,
@@ -769,14 +761,6 @@ def make_folded_response_helpers(
     wrem::JpsiCorrectionsUncHelperSplines}). With ipw, each contributing muon leg is divided
     by its probability to fall inside the acceptance window, floored at pwindow_floor.
     """
-    if (
-        type(response_helper).__cpp_name__
-        != "wrem::QuantileSplineDifferentialWeightsHelper"
-    ):
-        raise ValueError(
-            "The folded templates need the quantile-spline response model "
-            "(--muonResponseSplines quantile)"
-        )
     res = FoldedResponseHelpers(
         response_helper,
         ROOT.wrem.FoldedNominalHelper(),
@@ -1742,7 +1726,6 @@ def make_uniform_closure_uncertainty_helper(
 
 def make_Z_non_closure_parametrized_helper(
     filepath_correction,
-    filepath_tflite,
     n_eta_bins=24,
     n_scale_params=3,
     correlated=False,
@@ -1819,7 +1802,7 @@ def make_Z_non_closure_parametrized_helper(
         elif is_splines:
             z_non_closure_helper = ROOT.wrem.ZNonClosureParametrizedHelperSplines[
                 type_str, n_eta_bins
-            ](filepath_tflite, ROOT.std.move(hist_non_closure_cpp))
+            ](ROOT.std.move(hist_non_closure_cpp))
         else:
             z_non_closure_helper = ROOT.wrem.ZNonClosureParametrizedHelper[
                 type_str, n_eta_bins
@@ -1833,7 +1816,6 @@ def make_Z_non_closure_parametrized_helper(
 
 def make_Z_non_closure_binned_helper(
     filepath_correction,
-    filepath_tflite,
     n_eta_bins=24,
     n_pt_bins=5,
     correlated=False,
@@ -1889,7 +1871,7 @@ def make_Z_non_closure_binned_helper(
         elif is_splines:
             z_non_closure_helper = ROOT.wrem.ZNonClosureBinnedHelperSplines[
                 type_str, n_eta_bins, n_pt_bins
-            ](filepath_tflite, ROOT.std.move(hist_non_closure_cpp))
+            ](ROOT.std.move(hist_non_closure_cpp))
         else:
             z_non_closure_helper = ROOT.wrem.ZNonClosureBinnedHelper[
                 type_str, n_eta_bins, n_pt_bins

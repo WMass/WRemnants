@@ -404,9 +404,7 @@ diff_weights_helper = (
     smearing=not args.noSmearing,
 )
 z_non_closure_parametrized_helper, z_non_closure_binned_helper = (
-    muon_calibration.make_Z_non_closure_helpers(
-        args, calib_filepaths, closure_filepaths
-    )
+    muon_calibration.make_Z_non_closure_helpers(args, closure_filepaths)
 )
 
 mc_calibration_helper, data_calibration_helper, calibration_uncertainty_helper = (

@@ -22,7 +22,6 @@
 
 // from narf
 #include "histutils.hpp"
-#include "tfliteutils.hpp"
 #include "traits.hpp"
 
 namespace wrem {
@@ -389,9 +388,8 @@ RVec<double> smearGenQop(unsigned int run, unsigned int lumi,
                          const RVec<double> &qop) {
   // Draw once per original reco muon so overlapping selections agree.
   constexpr unsigned int smearGenQopSalt = 0x29137669u;
-  std::seed_seq seed{
-      run, lumi, static_cast<unsigned int>(event),
-      static_cast<unsigned int>(event >> 32), smearGenQopSalt};
+  std::seed_seq seed{run, lumi, static_cast<unsigned int>(event),
+                     static_cast<unsigned int>(event >> 32), smearGenQopSalt};
   std::mt19937 rng(seed);
   std::normal_distribution<double> gaussian;
   RVec<double> smeared;
@@ -1504,8 +1502,7 @@ public:
       Eigen::TensorFixedSize<double, Eigen::Sizes<NEtaBins, 2>>;
   using out_tensor_chip_t = Eigen::TensorFixedSize<double, Eigen::Sizes<2>>;
 
-  ZNonClosureParametrizedHelperSplines(const std::string &filename,
-                                       T &&corrections)
+  explicit ZNonClosureParametrizedHelperSplines(T &&corrections)
       : correctionHist_(std::make_shared<const T>(std::move(corrections))) {}
 
   out_tensor_t
@@ -1693,7 +1690,7 @@ public:
       Eigen::TensorFixedSize<double, Eigen::Sizes<NEtaBins, NPtBins, 2>>;
   using out_tensor_chip_t = Eigen::TensorFixedSize<double, Eigen::Sizes<2>>;
 
-  ZNonClosureBinnedHelperSplines(const std::string &filename, T &&corrections)
+  explicit ZNonClosureBinnedHelperSplines(T &&corrections)
       : correctionHist_(std::make_shared<const T>(std::move(corrections))) {}
 
   out_tensor_t
@@ -1760,76 +1757,6 @@ public:
 
 private:
   std::shared_ptr<const T> correctionHist_;
-};
-
-class SplinesDifferentialWeightsHelper {
-public:
-  using out_t = RVec<std::pair<double, double>>;
-
-  SplinesDifferentialWeightsHelper(const std::string &filename)
-      : helper_(std::make_shared<narf::tflite_helper>(
-            filename, "serving_default", ROOT::GetThreadPoolSize())) {}
-
-  out_t operator()(const RVec<float> &recPts, const RVec<float> &recEtas,
-                   const RVec<int> &recCharges, const RVec<float> &genPts,
-                   const RVec<float> &genEtas, const RVec<int> &genCharges) {
-
-    auto const nmuons = recPts.size();
-    out_t res;
-    res.reserve(nmuons);
-
-    for (std::size_t i = 0; i < nmuons; ++i) {
-
-      auto const &recPt = recPts[i];
-      auto const &recEta = recEtas[i];
-      auto const &recCharge = recCharges[i];
-
-      auto const &genPt = genPts[i];
-      auto const &genEta = genEtas[i];
-      auto const &genCharge = genCharges[i];
-
-      const double qoprec = recCharge * 1. / (recPt * std::cosh(recEta));
-      const double qopgen = genCharge * 1. / (genPt * std::cosh(genEta));
-
-      // compute qoprec/qopgen needed to compute the weights
-      const double qopr = qoprec / qopgen;
-
-      // fill input tensors
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> genPt_tensor;
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> genEta_tensor;
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> genCharge_tensor;
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> qopr_tensor;
-
-      genPt_tensor(0) = genPt;
-      genEta_tensor(0) = genEta;
-      genCharge_tensor(0) = genCharge;
-      qopr_tensor(0) = qopr;
-
-      // define output tensors
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> dweightdmu_tensor;
-      Eigen::TensorFixedSize<double, Eigen::Sizes<>> dweightdsigmasq_tensor;
-
-      // build tuples of inputs and outputs (use std::tie so the tuples contain
-      // references to the tensors above)
-      auto const inputs =
-          std::tie(genPt_tensor, genEta_tensor, genCharge_tensor, qopr_tensor);
-      auto outputs = std::tie(dweightdmu_tensor, dweightdsigmasq_tensor);
-
-      // call the tensorflow lite model to fill the outputs
-      (*helper_)(inputs, outputs);
-
-      // get the output values
-      const double dweightdscale = dweightdmu_tensor(0) / qopgen;
-      const double dweightdsigmasq =
-          dweightdsigmasq_tensor(0) / qopgen / qopgen;
-
-      res.emplace_back(dweightdscale, dweightdsigmasq);
-    }
-    return res;
-  }
-
-private:
-  std::shared_ptr<narf::tflite_helper> helper_;
 };
 
 class SmearingHelperSimpleWeight {

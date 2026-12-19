@@ -475,14 +475,6 @@ def common_parser(analysis_label=""):
             help="method to generate nominal muon scale variation histograms",
         )
         parser.add_argument(
-            "--muonResponseSplines",
-            choices=["quantile", "legacy"],
-            default="quantile",
-            help="""Model of the muon response behind '--muonScaleVariation smearingWeightsSplines':
-            'quantile' is the quantile-spline model continuous in the generated pt,
-            'legacy' the cubic splines of the response CDF (TFLite model)""",
-        )
-        parser.add_argument(
             "--dummyMuScaleVar",
             action="store_true",
             help="Use a dummy 1e-4 variation on the muon scale instead of reading from the calibration file",
@@ -1062,8 +1054,7 @@ def add_muon_response_folded_args(parser):
         help="In addition to the muon resolution and scale variations from point weights, book "
         "their folded templates (point-weight histogram names with '_responseWeights' replaced "
         "by '_folded') from the quantile-spline response model via generalized 1D variable "
-        "mapping (needs '--muonScaleVariation smearingWeightsSplines' and "
-        "'--muonResponseSplines quantile')",
+        "mapping (needs '--muonScaleVariation smearingWeightsSplines')",
     )
     parser.add_argument(
         "--muonResponseFoldedPWindowFloor",

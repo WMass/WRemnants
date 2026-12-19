@@ -23,18 +23,17 @@
 //   Q(t, pt) = m(pt) + sum_r u_r(pt) v_r(t),   v_r(0) = 0,
 // with v_r quintic B-splines in t and m, u_r cubic B-splines in pt (r = 1:
 // width, r > 1: changes of the shape with pt). Beyond the junctions Tj(pt),
-// which follow the reach of the simulated muons, Q' continues as
-// exp(kappa |t - Tj|), with kappa(pt) the slope of ln Q' over the last unit of
-// t. Muons with and without pixel hits have separate models; the response of
+// which follow the reach of the simulated muons, a short C3 transition in Q
+// joins to a tail with slope proportional to exp(kappa |t - Tj|). The slope
+// kappa(pt) is fitted to ln Q' over the last unit of t.
+// Muons with and without pixel hits have separate models; the response of
 // all muons is their mixture with the pixel-less fraction phi(pt) per
 // (eta, charge).
 //
 // QuantileSplineDifferentialWeightsHelper returns, per muon, the pair
 //   dweightdscale   = -f'/f / qop_gen
 //   dweightdsigmasq = (q^2 f)'' / (2 f) / qop_gen^2
-// i.e. the same quantities as SplinesDifferentialWeightsHelper, so that the
-// scale and resolution weight helpers work with either. Muons outside the
-// range of the model get the pair (0, 0).
+// Muons outside the range of the model get the pair (0, 0).
 //
 // QuantileSplineNoPixelProbabilityHelper returns, per muon, the probability
 // that it has no valid pixel hit given its generated kinematics and response,
@@ -178,6 +177,7 @@ struct PtState {
   double q0[2] = {0., 0.};
   double q1[2] = {0., 0.};
   double kappa[2] = {0., 0.};
+  double width[2] = {}, a[2] = {}, b[2] = {};
 };
 
 inline ClassModel make_class(const QuantileSplineClassInput &in,
@@ -235,6 +235,8 @@ inline ClassModel make_class(const QuantileSplineClassInput &in,
     }
     cell.Tlo = in.T[ic * 2];
     cell.Thi = in.T[ic * 2 + 1];
+    if (!(cell.Tlo >= 1.5 && cell.Thi >= 1.5))
+      throw std::runtime_error("QuantileSplineResponse: tail reach below 1.5");
     cell.plo = in.prange[ic * 2];
     cell.phi = in.prange[ic * 2 + 1];
   }
@@ -253,7 +255,7 @@ inline double contract(const Cell &cell, const PtState &st, const int rank,
 }
 
 inline PtState pt_state(const ClassModel &cm, const Cell &cell,
-                        const double kappa_max, const double pt) {
+                        const double pt) {
   PtState st;
   const int R = cm.rank;
   double vals[11];
@@ -264,6 +266,15 @@ inline PtState pt_state(const ClassModel &cm, const Cell &cell,
   // junctions: reach of the muons, within [1.5, T], minus the margin
   st.Tj[0] = std::clamp(vals[R + 2], 1.5, cell.Thi) - cm.margin;
   st.Tj[1] = -(std::clamp(vals[R + 1], 1.5, cell.Tlo) - cm.margin);
+  for (int is = 0; is < 2; ++is)
+    st.q0[is] = st.m + contract(cell, st, R, 0, st.Tj[is]);
+  return st;
+}
+
+// Prepare only tails actually needed for a single point. Folding reuses both.
+inline void prepare_tail(const ClassModel &cm, const Cell &cell, PtState &st,
+                         double kappa_max, int is) {
+  const int R = cm.rank;
   // least-squares slope of ln Q' over the last unit of t before the junction
   const double umean = -0.5;
   double norm = 0.;
@@ -271,24 +282,53 @@ inline PtState pt_state(const ClassModel &cm, const Cell &cell,
     const double uj = -1. + j / double(kNTail - 1);
     norm += (uj - umean) * (uj - umean);
   }
-  for (int is = 0; is < 2; ++is) {
-    const double s = is == 0 ? 1. : -1.;
-    bool pos = true;
-    double slope = 0.;
-    double q1 = 0.;
-    for (int j = 0; j < kNTail; ++j) {
-      const double uj = -1. + j / double(kNTail - 1);
-      q1 = contract(cell, st, R, 1, st.Tj[is] + s * uj);
-      if (q1 > 0.)
-        slope += (uj - umean) / norm * std::log(q1);
-      else
-        pos = false;
-    }
-    st.kappa[is] = pos ? std::clamp(slope, 0., kappa_max) : 0.;
-    st.q1[is] = q1;
-    st.q0[is] = st.m + contract(cell, st, R, 0, st.Tj[is]);
+  const double s = is == 0 ? 1. : -1.;
+  bool pos = true;
+  double slope = 0.;
+  double q1 = 0.;
+  for (int j = 0; j < kNTail; ++j) {
+    const double uj = -1. + j / double(kNTail - 1);
+    q1 = contract(cell, st, R, 1, st.Tj[is] + s * uj);
+    if (q1 > 0.)
+      slope += (uj - umean) / norm * std::log(q1);
+    else
+      pos = false;
   }
-  return st;
+  st.kappa[is] = pos ? std::clamp(slope, 0., kappa_max) : 0.;
+  st.q1[is] = q1;
+  if (!(q1 > 0.))
+    return;
+  // Add s Q' h P(d/h) to the outward exponential, P=x²(1-x)⁴(a+b x).
+  // Match Q through its third derivative at d=0 and recover the exact old tail
+  // at d=h.
+  const double k = st.kappa[is];
+  const double A = s * contract(cell, st, R, 2, st.Tj[is]) / q1 - k;
+  const double B = contract(cell, st, R, 3, st.Tj[is]) / q1 - k * k;
+  // The only nonzero Bernstein coefficients of P' are a/3,
+  // 2a/3 + h²B/30 and -a - h²B/30. Bound their magnitudes by 0.8
+  // so the corrected slope remains at least 0.2 times the join slope.
+  const double h =
+      1. / std::max({2., std::abs(A) / 1.2, std::sqrt(std::abs(B) / 6.)});
+  st.width[is] = h;
+  st.a[is] = h * A / 2.;
+  st.b[is] = 4. * st.a[is] + h * h * B / 6.;
+}
+
+inline void transition(const PtState &st, int is, double d, int order,
+                       double *out) {
+  const double h = st.width[is], x = d / h, y = 1. - x;
+  const double a = st.a[is], b = st.b[is], s = is ? -1. : 1.;
+  const double v = st.q1[is], u = x * x * (a + b * x),
+               du = x * (2 * a + 3 * b * x);
+  const double ddu = 2 * a + 6 * b * x, y2 = y * y;
+  out[0] += s * v * h * y2 * y2 * u;
+  if (order >= 1)
+    out[1] += v * y2 * y * (y * du - 4 * u);
+  if (order >= 2)
+    out[2] += s * v / h * y2 * (y2 * ddu - 8 * y * du + 12 * u);
+  if (order >= 3)
+    out[3] += v / (h * h) * y *
+              (6 * b * y2 * y - 12 * y2 * ddu + 36 * y * du - 24 * u);
 }
 
 // Q(t) and its first `order` derivatives
@@ -309,6 +349,8 @@ inline void quantile(const ClassModel &cm, const Cell &cell, const PtState &st,
         out[2] = s * kap * st.q1[is] * e;
       if (order > 2)
         out[3] = kap * kap * st.q1[is] * e;
+      if (d < st.width[is])
+        transition(st, is, d, order, out);
       return;
     }
   }
@@ -335,7 +377,9 @@ inline bool cell_state(const ClassModel &cm, const Cell &cell,
     return false;
   cs.cm = &cm;
   cs.cell = &cell;
-  cs.st = pt_state(cm, cell, kappa_max, pt);
+  cs.st = pt_state(cm, cell, pt);
+  for (int is = 0; is < 2; ++is)
+    prepare_tail(cm, cell, cs.st, kappa_max, is);
   double val[4];
   quantile(cm, cell, cs.st, -kTMax, 0, val);
   cs.qlo = val[0];
@@ -358,17 +402,29 @@ inline double initial_level(const CellState &cs, const double q) {
                     kTMax - 1e-6);
 }
 
-// the level t with Q(t) = q, for Q(-kTMax) < q < Q(kTMax): Newton steps from
-// the start t inside the bracket (-kTMax, kTMax), bisection where a step
-// leaves it. With stop_newton, a Newton step below 1e-12 ends the search;
-// otherwise the search ends when a step or the bracket is below 1e-12, which
-// after convergence (a Newton step onto the bracket edge) can take tens of
-// bisections.
-inline double solve_level(const CellState &cs, const double q, double t,
-                          const bool stop_newton = false) {
+// Safeguarded Newton in the spline core or one transition. Beyond
+// the transition the original exponential inverse is exact.
+inline double solve_level(const CellState &cs, double q, double t) {
+  const auto &st = cs.st;
   double val[4];
-  double lo = -kTMax;
-  double hi = kTMax;
+  double lo = st.Tj[1], hi = st.Tj[0];
+  for (int is = 0; is < 2; ++is) {
+    const double s = is ? -1. : 1.;
+    const double dq = s * (q - st.q0[is]);
+    if (dq < 0.)
+      continue;
+    if (dq == 0.)
+      return st.Tj[is];
+    const double k = st.kappa[is], x = dq / st.q1[is];
+    const double d = k > 1e-12 ? std::log1p(k * x) / k : x;
+    t = st.Tj[is] + s * d;
+    if (d >= st.width[is])
+      return t;
+    lo = st.Tj[is] - (is ? st.width[is] : 0.);
+    hi = st.Tj[is] + (is ? 0. : st.width[is]);
+    break;
+  }
+  t = std::clamp(t, lo, hi);
   for (int it = 0; it < 100; ++it) {
     quantile(*cs.cm, *cs.cell, cs.st, t, 1, val);
     const double r = val[0] - q;
@@ -377,7 +433,7 @@ inline double solve_level(const CellState &cs, const double q, double t,
     else
       hi = t;
     double tn = t - r / (val[1] > 0. ? val[1] : 1.);
-    if (stop_newton && val[1] > 0. && std::abs(tn - t) < 1e-12)
+    if (val[1] > 0. && std::abs(tn - t) < 1e-12)
       return std::clamp(tn, lo, hi);
     if (val[1] <= 0. || !(tn > lo) || !(tn < hi))
       tn = 0.5 * (lo + hi);
@@ -415,11 +471,27 @@ inline bool density(const ClassModel &cm, const Cell &cell,
   fp = 0.;
   fpp = 0.;
   CellState cs;
-  if (!cell_state(cm, cell, kappa_max, pt, cs))
+  if (!cell.ok)
     return false;
-  if (!(q > cs.qlo && q < cs.qhi))
+  cs.cm = &cm;
+  cs.cell = &cell;
+  cs.st = pt_state(cm, cell, pt);
+  const auto &st = cs.st;
+  const bool core = q >= st.q0[1] && q <= st.q0[0];
+  double start = 0.;
+  if (core) {
+    // For short cells Q(±1) would itself require a prepared tail.
+    if (st.Tj[0] >= 1. && st.Tj[1] <= -1.)
+      start = initial_level(cs, q);
+  } else {
+    const int is = q < st.q0[1];
+    prepare_tail(cm, cell, cs.st, kappa_max, is);
+    if (!(st.q1[is] > 0.))
+      return false;
+  }
+  const double t = solve_level(cs, q, start);
+  if (!(std::abs(t) < kTMax))
     return false;
-  const double t = solve_level(cs, q, initial_level(cs, q));
   double qprime;
   if (!density_at_level(cs, t, f, fp, fpp, qprime)) {
     f = 0.;
@@ -432,7 +504,7 @@ inline bool density(const ClassModel &cm, const Cell &cell,
 
 // CDF F, density f and its first two derivatives of one cell at one
 // generated pt, evaluated at a sequence of q: the pt functions are computed
-// once, the level is found analytically in the exponential tails and
+// once, the level is found analytically beyond the transitions and
 // elsewhere by a search that starts from the level of the previous q. F =
 // Phi(t) inside the range of the model, 0 below and 1 above it, where f = f' =
 // f'' = 0.
@@ -472,23 +544,10 @@ public:
   }
 
 private:
-  // Q(t) = q: in the exponential tails beyond the junctions by inversion of
-  //   Q = Q(Tj) + s Q'(Tj) (exp(kappa d) - 1) / kappa,   d = s (t - Tj),
-  // elsewhere by Newton steps, from the level of the previous q if that was
-  // between the junctions too
   double level(const double q) const {
     const PtState &st = cs_.st;
-    for (int is = 0; is < 2; ++is) {
-      const double s = is == 0 ? 1. : -1.;
-      const double dq = s * (q - st.q0[is]);
-      if (dq > 0. && st.q1[is] > 0.) {
-        const double kap = st.kappa[is];
-        const double x = dq / st.q1[is];
-        const double d = kap > 1e-12 ? std::log1p(kap * x) / kap : x;
-        if (kap * d < 50.)
-          return st.Tj[is] + s * d;
-      }
-    }
+    if (q >= st.q0[0] || q <= st.q0[1])
+      return solve_level(cs_, q, 0.);
     double t0;
     if (has_prev_ && qprime_prev_ > 0. && tprev_ > st.Tj[1] &&
         tprev_ < st.Tj[0]) {
@@ -498,7 +557,7 @@ private:
     } else {
       t0 = initial_level(cs_, q);
     }
-    return solve_level(cs_, q, t0, true);
+    return solve_level(cs_, q, t0);
   }
 
   CellState cs_;

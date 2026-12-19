@@ -96,9 +96,7 @@ nreps = 100
 smearing_helper_simple_multi = ROOT.wrem.SmearingHelperSimpleMulti[nreps](sigmarel)
 
 if args.testHelpers:
-    response_helper = ROOT.wrem.SplinesDifferentialWeightsHelper(
-        f"{common.data_dir}/calibration/muon_response.tflite"
-    )
+    response_helper = muon_calibration.make_response_weight_helper(args)
 
     smearing_helper_simple = ROOT.wrem.SmearingHelperSimple(
         sigmarel, ROOT.ROOT.GetThreadPoolSize()
