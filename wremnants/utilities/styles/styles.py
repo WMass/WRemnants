@@ -47,6 +47,7 @@ process_colors = {
     "Wtaunu": "#F89C20",
     "W": "#E42536",
     "DYlowMass": "deepskyblue",
+    "ZmumuLowMass": "lightskyblue",
     "PhotonInduced": "gold",
     "PhotonInducedQG": "gold",
     "PhotonInducedGG": "khaki",
@@ -89,6 +90,7 @@ process_supergroups = {
             "Ztautau",
             "Zmumu",
             "DYlowMass",
+            "ZmumuLowMass",
             "PhotonInduced",
             "PhotonInducedQG",
             "PhotonInducedGG",
@@ -109,7 +111,7 @@ process_supergroups = {
         "W": ["W"],
         "Wmunu": ["Wmunu"],
         "Wtaunu": ["Wtaunu"],
-        "Z": ["Z", "Ztautau", "Zmumu", "DYlowMass"],
+        "Z": ["Z", "Ztautau", "Zmumu", "DYlowMass", "ZmumuLowMass"],
         "Fake": ["Fake"],
         "Quarkonia": [
             "Quarkonia",
@@ -133,7 +135,7 @@ process_supergroups = {
         "Wmunu": ["Wmunu"],
         "WmunuOOA": ["WmunuOOA"],
         "Wtaunu": ["Wtaunu"],
-        "Z": ["Z", "Ztautau", "Zmumu", "DYlowMass"],
+        "Z": ["Z", "Ztautau", "Zmumu", "DYlowMass", "ZmumuLowMass"],
         "Fake": ["Fake"],
         "Quarkonia": [
             "Quarkonia",
@@ -170,7 +172,7 @@ process_supergroups = {
         ],
     },
     "w_lowpu": {
-        "Zll": ["Ztautau", "Zmumu", "Zee", "DYlowMass"],
+        "Zll": ["Ztautau", "Zmumu", "Zee", "DYlowMass", "ZmumuLowMass"],
         "Rare": [
             "PhotonInduced",
             "PhotonInducedQG",
@@ -201,6 +203,7 @@ process_labels = {
     "Wtaunu": r"W$^{\pm}\to\tau\nu$",
     "W": r"W$^{\pm}\to\mu\nu/\tau\nu$",
     "DYlowMass": r"Z/$\gamma^{\star}\to\mu\mu$, $10<m<50$ GeV",
+    "ZmumuLowMass": r"Z/$\gamma^{\star}\to\mu\mu$, $2m_{\mu}<m<10$ GeV",
     "PhotonInduced": r"$\gamma$-induced",
     "PhotonInducedQG": r"$\gamma$q-induced",
     "PhotonInducedGG": r"$\gamma\gamma$-induced",
@@ -908,6 +911,7 @@ def get_labels_colors_procs_sorted(procs):
         "TopVV",
         "Top",
         "DYlowMass",
+        "ZmumuLowMass",
         "Other",
         "Ztautau",
         "Diboson",

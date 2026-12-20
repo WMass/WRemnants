@@ -74,6 +74,8 @@ class Datagroups(object):
         self.groups = {}
         self.splitGroups = splitGroups
         self.procGroups = {}  # groups of groups for convenent definition of systematics
+        # {(member, syst): (alternative syst, axis, new axis name, new labels)}, see addHistSubstitution
+        self.histSubstitutions = {}
         self.nominalName = "nominal"
         self.rebinOp = None
         self.rebinBeforeSelection = False
@@ -577,7 +579,9 @@ class Datagroups(object):
         sumFakesPartial=True,
         members=None,
     ):
-        """members: if given, only the group members of these names are read"""
+        """Read only the named members if given. Return the groups with at least
+        one requested histogram (including substitutions) beyond nominal fallbacks.
+        """
         logger.debug("Calling loadHistsForDatagroups()")
         logger.debug(f"The basename and syst is: {baseName}, {syst}")
         logger.debug(
@@ -598,7 +602,7 @@ class Datagroups(object):
             else:
                 procsToRead = list(self.groups.keys())
 
-        foundExact = False
+        matched_groups = set()
 
         # If fakes are present do them as last group, and when running on prompt group build the sum to be used for the fakes.
         # This makes the code faster and avoid possible bugs related to reading again the same processes
@@ -658,8 +662,11 @@ class Datagroups(object):
                         f"Forcing group member {member.name} to read the nominal hist for syst {syst}"
                     )
                 try:
-                    h = self.readHist(baseName, member, read_syst, keepMCStatFolds=True)
-                    foundExact = True
+                    h = self.readHistOrSubstitute(
+                        baseName, member, read_syst, keepMCStatFolds=True
+                    )
+                    if not usedNominal:
+                        matched_groups.add(procName)
                 except ValueError as e:
                     if nominalIfMissing:
                         logger.info(
@@ -701,6 +708,8 @@ class Datagroups(object):
                         if member.name not in fakesMembersWithSyst:
                             fakesMembersWithSyst.append(member.name)
                         hasPartialSumForFake = True
+                        if not usedNominal:
+                            matched_groups.add(self.fakeName)
                         # apply the correct scale for fakes
                         scaleProcForFake = self.groups[self.fakeName].scale(member)
                         logger.debug(
@@ -788,8 +797,9 @@ class Datagroups(object):
                     hists_folds[label] = self.rebinOp(hists_folds[label])
 
         # Avoid situation where the nominal is read for all processes for this syst
-        if nominalIfMissing and not foundExact:
+        if nominalIfMissing and not matched_groups:
             raise ValueError(f"Did not find systematic {syst} for any processes!")
+        return matched_groups
 
     def processMemberHist(
         self, h, group, i, member, procName, preOpMap, preOpArgs, forceNonzero
@@ -1284,6 +1294,45 @@ class Datagroups(object):
             rename=rename,
         ):
             self.setRebinOp(a)
+
+    def addHistSubstitution(self, members, syst, alt_syst, axis, new_axis, labels):
+        """Members read the histogram of alt_syst for the systematic syst, with its category
+        axis `axis` renamed to `new_axis` and relabelled with `labels` (same order and number
+        of entries), e.g. weight-based PDF variations of a sample that has no theory-correction
+        histograms, so that one systematic acts on all members with the same nuisances
+        """
+        for m in members:
+            self.histSubstitutions[(m, syst)] = (alt_syst, axis, new_axis, list(labels))
+
+    def readHistOrSubstitute(self, baseName, proc, syst, keepMCStatFolds=False):
+        sub = getattr(self, "histSubstitutions", {}).get((proc.name, syst))
+        if sub is None:
+            return self.readHist(baseName, proc, syst, keepMCStatFolds=keepMCStatFolds)
+        alt_syst, axis, new_axis, labels = sub
+        logger.debug(f"Reading {alt_syst} for {proc.name} in place of {syst}")
+        try:
+            h = self.readHist(baseName, proc, alt_syst, keepMCStatFolds=keepMCStatFolds)
+        except ValueError as e:
+            raise RuntimeError(
+                f"Cannot substitute {alt_syst} for {syst} for {proc.name}: {e}"
+            ) from e
+        ax = h.axes[axis]
+        if len(ax) != len(labels):
+            # not a ValueError: that means "histogram missing" to the caller, which would
+            # silently fall back to the nominal
+            raise RuntimeError(
+                f"Cannot substitute {alt_syst} for {syst} for {proc.name}: "
+                f"{len(ax)} entries on axis {axis}, {len(labels)} expected"
+            )
+        new_ax = hist.axis.StrCategory(
+            labels, name=new_axis, overflow=ax.traits.overflow, growth=ax.traits.growth
+        )
+        hnew = hist.Hist(
+            *[new_ax if a.name == axis else a for a in h.axes],
+            storage=h.storage_type(),
+        )
+        hnew.view(flow=True)[...] = h.view(flow=True)
+        return hnew
 
     def readHist(self, baseName, proc, syst, keepMCStatFolds=False):
         """The histogram as stored, summed over its MC-stat fold axis unless
@@ -1882,7 +1931,7 @@ class Datagroups(object):
             )
         ] + unvaried
 
-        self.loadHistsForDatagroups(
+        varied_groups = self.loadHistsForDatagroups(
             nominalName,
             histname,
             label="syst",
@@ -1896,6 +1945,10 @@ class Datagroups(object):
         )
 
         for proc in procs_to_add:
+            # A split group can consist entirely of nominal fallbacks (e.g.
+            # low-mass DY for SCETlib). It has no variation axes to process.
+            if proc not in varied_groups:
+                continue
             logger.debug(f"Now doing syst {name} for proc {proc}!")
 
             hvar = self.groups[proc].hists["syst"]

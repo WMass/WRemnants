@@ -194,7 +194,9 @@ def build_graph(df, dataset):
 
     helicity_smoothing_helpers = None
     if dataset.name in samples.vprocs:
-        helicity_smoothing_helpers = helicity_smoothing_helpers_procs[dataset.name[0]]
+        helicity_smoothing_helpers = theory_corrections.get_helicity_smoothing_helpers(
+            helicity_smoothing_helpers_procs, dataset.name
+        )
 
     if dataset.is_data:
         df = df.DefinePerSample("weight", "1.0")

@@ -1543,6 +1543,16 @@ def setup(
         else:
             base_group = "Zee" if datagroups.flavor == "ee" else "Zmumu"
 
+    if isUnfolding and base_group == "Zmumu":
+        # The Z fiducial region starts at 60 GeV. Use the >50 GeV sample for
+        # both the response and its out-of-acceptance contribution. The lower
+        # mass slices are split between ZmumuLowMass and Zmumu.
+        datagroups.excludeGroups(["ZmumuLowMass"])
+        signal = datagroups.groups[base_group]
+        signal.deleteMembers(
+            [m for m in signal.members if m.name.startswith("Zmumu10to50")]
+        )
+
     if args.addTauToSignal:
         # add tau signal processes to signal group
         datagroups.groups[base_group].addMembers(
@@ -1806,6 +1816,10 @@ def setup(
         startsWith=ZMatch,
         excludeMatch=dibosonMatch,
     )
+    # low-mass DY (2 < m < 10 GeV): no QCD theory corrections and its own MiNNLO scale
+    # uncertainties by helicity, uncorrelated with the Z ones (rabbit_theory_helper)
+    if any(p.startswith("ZmumuLowMass") for p in datagroups.processNames()):
+        datagroups.addProcessGroup("z_lowmass_samples", startsWith=["ZmumuLowMass"])
     if wmass:
         datagroups.addProcessGroup(
             "w_samples",
