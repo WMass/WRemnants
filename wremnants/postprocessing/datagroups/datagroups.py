@@ -371,6 +371,8 @@ class Datagroups(object):
 
         if mode in ["none", None]:
             g = self.fakeName
+            if g not in self.groups:
+                return
             members = self.groups[g].members[:]
             if len(members) == 0:
                 raise RuntimeError(f"No member found for group {g}")
