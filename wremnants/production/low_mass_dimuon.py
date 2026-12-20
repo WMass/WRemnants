@@ -60,8 +60,9 @@ class LowMassDimuonTemplates:
             mass = "lowMassDimuonMass_shifted"
             df = df.Define(
                 mass,
-                f"wrem::lowMassDimuonPairMass({pt}, {eta}, {phi}, lowMassDimuonPair.second, "
-                "Muon_pt, Muon_eta, Muon_phi, Muon_mass)",
+                f"wrem::lowMassDimuonPairMass({pt}, {eta}, {phi}, "
+                "Muon_pt[lowMassDimuonPair.second], Muon_eta[lowMassDimuonPair.second], "
+                "Muon_phi[lowMassDimuonPair.second], Muon_mass[lowMassDimuonPair.second])",
             )
         # eta is integrated out. Apply its original template acceptance even
         # when the configured eta range is tighter than the event selection.

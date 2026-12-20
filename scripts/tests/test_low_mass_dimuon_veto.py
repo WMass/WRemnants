@@ -40,6 +40,8 @@ class TestLowMassDimuonVeto(unittest.TestCase):
                 [dict(eta=-2.5)],
             ),
             ("same sign", False, 0.0, 0.0, 0.0, [dict(charge=1)]),
+            ("neutral", False, 0.0, 0.0, 0.0, [dict(charge=0)]),
+            ("invalid charge", False, 0.0, 0.0, 0.0, [dict(charge=-99)]),
             ("fails loose ID", False, 0.0, 0.0, 0.0, [dict(looseId=0)]),
             ("cone boundary", False, 0.0, 0.0, 0.0, [dict(eta=1.0)]),
             ("dz boundary", False, 0.0, 0.0, 0.0, [dict(dz=0.2)]),
@@ -108,6 +110,7 @@ class TestLowMassDimuonVeto(unittest.TestCase):
         # separate RDF branches, mT migrations, tensor weights and sumw2.
         selected = selected.Define("mt", "10.").Define("isolation", "0.1")
         selected = selected.Define("weight", "2.").Define("shiftedMt", "60.")
+        selected = selected.Define("shiftedPt", "36.")
         selected = selected.Define(
             "weights",
             "Eigen::TensorFixedSize<double, Eigen::Sizes<2>> w; w(0)=1.; w(1)=3.; return w;",
@@ -138,7 +141,7 @@ class TestLowMassDimuonVeto(unittest.TestCase):
         varied = templates.Filter("rdfentry_ % 2 == 0").HistoBoost(
             "nominal_shift",
             axes,
-            [*cols[:3], "shiftedMt", "isolation", "weights"],
+            [cols[0], "shiftedPt", cols[2], "shiftedMt", "isolation", "weights"],
             tensor_axes=[axis("variation", 2, 0, 2)],
             storage=hist.storage.Double(),
         )
@@ -162,7 +165,8 @@ class TestLowMassDimuonVeto(unittest.TestCase):
             shift.project("mt", "relIso", "variation").values(),
             varied.GetValue().project("mt", "relIso", "variation").values(),
         )
-        self.assertGreater(shift.values().sum(), 0.0)
+        # The 3.10 GeV pair migrates into [2.8, 3.0) for a 36 GeV tag.
+        self.assertGreater(shift.project("mllCompanion")[hist.loc(2.9)], 0.0)
 
 
 if __name__ == "__main__":

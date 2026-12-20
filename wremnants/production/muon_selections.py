@@ -170,10 +170,12 @@ def select_good_muons(
 
 def apply_low_mass_dimuon_veto(df, invert=False):
     """Test the single selected analysis muon against all other standard KF muons."""
+    df = df.Define("goodMuons_idx0", "ROOT::VecOps::ArgMax(goodMuons)")
+    df = df.Define("goodMuons_dz0", "Muon_dz[goodMuons_idx0]")
     df = df.Define(
         "lowMassDimuonPair",
         "wrem::lowMassDimuonPair(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
-        "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
+        "goodMuons_charge0, goodMuons_dz0, goodMuons_idx0, Muon_pt, Muon_eta, "
         "Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz)",
     )
     df = df.Define("lowMassDimuonMass", "lowMassDimuonPair.first")
