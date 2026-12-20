@@ -6,6 +6,7 @@ Run inside the WRemnants container after `source setup.sh`:
 
 import json
 import math
+import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,13 +16,19 @@ import numpy as np
 import ROOT
 
 from wremnants.production import theory_corrections
-from wremnants.utilities import samples
+from wremnants.utilities import common, samples
 
 UNFOLDED_HDF5 = Path(
-    "/work/submit/david_w/WRemnants/.upsilon_barrel/kalman_calibrated/barrel_observed.hdf5"
+    os.environ.get(
+        "UPSILON_UNFOLDED_HDF5",
+        common.base_dir / ".upsilon_barrel/kalman_calibrated/barrel_observed.hdf5",
+    )
 )
 SOURCE_JSON = Path(
-    "/work/submit/david_w/WRemnants/wremnants-data/data/reweighting/upsilon_prefsr_2016postVFP.json"
+    os.environ.get(
+        "UPSILON_SOURCE_JSON",
+        Path(common.data_dir) / "reweighting/upsilon_prefsr_2016postVFP.json",
+    )
 )
 GENERATOR = "upsilonUnfoldedHelicity"
 
@@ -54,16 +61,22 @@ class TestUpsilonHelicityCorrection(unittest.TestCase):
         cls.helpers = theory_corrections.load_corr_helpers(
             samples.upsilon_procs, [GENERATOR]
         )
+
+    def load_closure_inputs(self):
+        if not UNFOLDED_HDF5.is_file() or not SOURCE_JSON.is_file():
+            self.skipTest(
+                "Set UPSILON_UNFOLDED_HDF5 and UPSILON_SOURCE_JSON to the unfolding "
+                "and reference inputs to run the closure tests"
+            )
         with h5py.File(UNFOLDED_HDF5, "r") as f:
-            cls.pt_edges = f["gen_pt_edges"][:]
-            cls.absy_edges = f["gen_absy_edges"][:]
-            cls.H = f["helicity_pb"][:3].astype(float)
-            cls.cov_H = f["helicity_covariance_pb2"][:324, :324].astype(float)
+            self.H = f["helicity_pb"][:3].astype(float)
+            self.cov_H = f["helicity_covariance_pb2"][:324, :324].astype(float)
         ref = json.loads(SOURCE_JSON.read_text())
-        cls.src = np.asarray(ref["unfiltered_source_pb"], dtype=float)
-        cls.cov_src = np.asarray(ref["source_covariance_pb2"], dtype=float)
+        self.src = np.asarray(ref["unfiltered_source_pb"], dtype=float)
+        self.cov_src = np.asarray(ref["source_covariance_pb2"], dtype=float)
 
     def test_exact_nominal_weight_closure(self):
+        self.load_closure_inputs()
         pt_centers = [10.0, 21.0, 23.0, 25.0, 27.0, 30.0, 35.0, 43.0, 80.0]
         y_centers = [0.25, 0.90, 1.80]
         masses = [9.4604, 10.0234, 10.3551]
@@ -90,6 +103,7 @@ class TestUpsilonHelicityCorrection(unittest.TestCase):
                         )
 
     def test_exact_covariance_closure(self):
+        self.load_closure_inputs()
         # Verify cross-resonance, cross-bin, cross-angle covariance reproduced by the
         # 324 orthogonal eigenmodes in vars[1:]
         inv_src = np.repeat((1.0 / self.src).ravel(), 4)
@@ -263,7 +277,7 @@ class TestUpsilonHelicityCorrection(unittest.TestCase):
             theoryCorr=["scetlib_dyturbo_CT18Z_N3p0LL_N2LO"],
             ewTheoryCorr=[],
             theoryCorrAltOnly=False,
-            largePtScales=False,
+            highptscales=False,
             altPdfOnlyCentral=False,
             upsilonCorr=GENERATOR,
         )

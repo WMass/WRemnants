@@ -3114,23 +3114,16 @@ def setup(
                             ],
                             scale=scale,
                         )
-            upsilon_procs_present = [
-                p
-                for p in ("Upsilon1S", "Upsilon2S", "Upsilon3S")
-                if datagroups.hasProcess(p)
-            ]
-            if (
-                upsilon_procs_present
-                and not getattr(args, "muonInsituEfficiency", False)
-                and datagroups.args_from_metadata("upsilonIsoSF") != "none"
+            if upsilon_procs_present and not getattr(
+                args, "muonInsituEfficiency", False
             ):
-                # Check if nominal_upsilonIsoSF exists in any Upsilon member output
+                # Only the W histmaker books this histogram, and only when the
+                # Upsilon SF was applied. Other histmakers lack the CLI option.
                 ups_iso_hist = f"{datagroups.nominalName}_upsilonIsoSF"
                 has_ups_iso_hist = any(
-                    ups_iso_hist in datagroups.results[m.name]["output"]
+                    ups_iso_hist in datagroups.results.get(m.name, {}).get("output", {})
                     for p in upsilon_procs_present
                     for m in datagroups.processMembers(p)
-                    if m.name in datagroups.results
                 )
                 if has_ups_iso_hist:
                     datagroups.addSystematic(

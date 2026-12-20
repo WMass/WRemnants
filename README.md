@@ -120,6 +120,10 @@ python WRemnants/scripts/rabbit/setupRabbit.py -i outputFolder/mw_with_mu_eta_pt
 The input file is the output of the previous step.
 The default path specified with `-o` is the local folder. A subfolder with name identifying the specific analysis (e.g. `WMass_pt_eta/`) is automatically created inside it. Some options may add tags to the folder name: for example, using `--doStatOnly` will call the folder `WMass_pt_eta_statOnly/`.
 
+The Upsilon states now have independent 30% normalization uncertainties by default
+(`--logNormalUpsilon 1.3`). `--logNormalQuarkonia` sets the charmonium uncertainties
+only. To restore the former 10% Upsilon uncertainties, pass `--logNormalUpsilon 1.1`.
+
 ### Making plots
 
 There are many scripts to do every kind of plotting, and different people may have their own ones. We'll try to put a minimal list with examples here ASAP.

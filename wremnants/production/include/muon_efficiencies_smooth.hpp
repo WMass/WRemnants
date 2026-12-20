@@ -187,6 +187,9 @@ public:
   }
 };
 
+// Extract the isolation factor from the same lookup as the full product so
+// that we can replace it for Upsilon. The oneStep helpers read a separate
+// (eta, pt, charge, variation) table without pass_iso or the 3D uT dependence.
 template <AnalysisType analysisType, int NSysts, typename HIST_SF>
 class muon_efficiency_smooth_helper_iso
     : public muon_efficiency_smooth_helper_base<NSysts, HIST_SF> {
