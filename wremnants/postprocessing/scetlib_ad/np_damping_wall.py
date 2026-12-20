@@ -51,7 +51,7 @@ from wremnants.postprocessing.scetlib_ad.response import (
     corr_config_from_meta,
 )
 
-SUPPORTED_FORMS = ("tanh_2", "tanh_6")
+SOFTPLUS_UNION_QUARTIC_SCALE = 0.5  # GeV^4, normalization of the all-Y row
 _FORM_ALIASES = {"hyp_tangent": "tanh_2"}
 
 # the lambdas each side's conditions read, per form
@@ -60,6 +60,7 @@ _CS_LAMBDAS = {
     "tanh_6": ("lambda_inf_nu", "lambda2_nu", "lambda4_nu", "lambda6_nu"),
 }
 _TMD_LAMBDAS = {
+    adp.SOFTPLUS_FORM: ("lambda_inf", "lambda2", "lambda4", "delta_lambda2"),
     "tanh_2": ("lambda_inf", "lambda2", "lambda4", "delta_lambda2"),
     "tanh_6": ("lambda_inf", "lambda2", "lambda4", "delta_lambda2", "lambda6"),
 }
@@ -96,10 +97,11 @@ def c2_ramp(x, delta, maximum=np.maximum, where=np.where):
 def resolve_form(form, side):
     raw = str(form).strip().lower()
     resolved = _FORM_ALIASES.get(raw, raw)
-    if resolved not in SUPPORTED_FORMS:
+    supported = _CS_LAMBDAS if side == "CS" else _TMD_LAMBDAS
+    if resolved not in supported:
         raise NotImplementedError(
             f"np_damping_wall: no damping conditions for the {side} form "
-            f"{form!r}; supported: {list(SUPPORTED_FORMS)}"
+            f"{form!r}; supported: {list(supported)}"
         )
     return resolved
 
@@ -319,6 +321,49 @@ def reduce_interior(cond, held, frozen=(), tfm=None):
     return Condition(f"{cond.label} [{how}]", cond.names, coeff, cond.bound)
 
 
+def _softplus_q(s):
+    return -np.expm1(-adp.SOFTPLUS_ANCHOR / s)
+
+
+def l2_rapidity(lambda2, delta_lambda2, y_sq, softplus_s=None, tf=None):
+    """The effective coefficient shared by damping rows and NP plots."""
+    quadratic = lambda2 + delta_lambda2 * y_sq if y_sq is not None else lambda2
+    if softplus_s is None:
+        return quadratic
+    s = softplus_s
+    anchor = adp.SOFTPLUS_ANCHOR
+    q = _softplus_q(s)
+    t = anchor + s * np.log(q) + (quadratic - anchor) / q
+    if tf is not None:
+        return s * tf.math.softplus(t / s)
+    return np.maximum(t, 0.0) + s * np.log1p(np.exp(-np.abs(t) / s))
+
+
+def _softplus_union(b, quartic, tf=None):
+    """Exact sign of b + quartic + hypot(b, quartic), without cancellation."""
+    if tf is None:
+        abs_, maximum, sqrt, where = np.abs, np.maximum, np.sqrt, np.where
+    else:
+        abs_, maximum, sqrt, where = tf.abs, tf.maximum, tf.sqrt, tf.where
+    magnitude = maximum(abs_(b), abs_(quartic))
+    nonzero = magnitude > 0
+    scale = where(nonzero, magnitude, 1.0)
+    x, y = b / scale, quartic / scale
+    total = x + y
+    # The corner has no unique derivative. Return its exact value, and keep
+    # both branches finite for TF autodiff there.
+    radius = sqrt(where(nonzero, x * x + y * y, 1.0))
+    denominator = where(total < 0.0, total - radius, -1.0)
+    large = where(abs_(b) >= abs_(quartic), x, y)
+    small = where(abs_(b) >= abs_(quartic), quartic, b)
+    residual = where(
+        total < 0.0, small * (2.0 * large / denominator), magnitude * (total + radius)
+    )
+    # At the exact corner choose the zero subgradient of the norm. The
+    # resulting (1, 1) row keeps a live inequality in the native adapter.
+    return where(nonzero, residual, b + quartic)
+
+
 def damping_conditions(
     np_model,
     np_model_nu,
@@ -328,6 +373,8 @@ def damping_conditions(
     floor=LAMBDA_INF_FLOOR,
     bmax=NP_WALL_BMAX,
     lambda_inf_ref=1.0,
+    softplus_s=None,
+    tf=None,
 ):
     """Every damping condition of the two forms (see the module docstring)."""
     conds = []
@@ -411,9 +458,8 @@ def damping_conditions(
     )
 
     def _l2Y(v, y_sq):
-        if not y_sq:
-            return v["lambda2"]
-        return v["lambda2"] + v["delta_lambda2"] * y_sq
+        delta = v["delta_lambda2"] if y_sq else None
+        return l2_rapidity(v["lambda2"], delta, y_sq or None, softplus_s, tf)
 
     def _cubic(v, y_sq):
         return (
@@ -421,6 +467,36 @@ def damping_conditions(
         )
 
     cubic_scale = 2.0 * b2 * b2 / (3.0 * float(lambda_inf_ref) ** 2)
+    if np_model == adp.SOFTPLUS_FORM:
+        softplus_s = adp.require_softplus_width(softplus_s)
+        if margin != 0.0:
+            raise ValueError("tanh_2_softplus all-Y conditions require zero margin")
+        # L2 is positive. For nonnegative slope its minimum is at Y=0;
+        # for negative slope it tends to zero as |Y| tends to infinity.
+        slope_scale = softplus_s * _softplus_q(softplus_s)
+        conds.append(
+            Condition(
+                "3*lambda_inf^2*lambda4 + L2(0)^3 >= 0 (TMD large-b)",
+                ("lambda_inf", "lambda2", "lambda4"),
+                lambda v, r: _cubic(v, 0.0),
+                0.0,
+                scale=cubic_scale,
+            )
+        )
+        conds.append(
+            Condition(
+                "b >= 0 OR lambda4 >= 0 (TMD all-Y)",
+                ("delta_lambda2", "lambda4"),
+                lambda v, r: _softplus_union(
+                    v["delta_lambda2"] / slope_scale,
+                    v["lambda4"] / SOFTPLUS_UNION_QUARTIC_SCALE,
+                    tf,
+                ),
+                0.0,
+            )
+        )
+        return conds
+
     if np_model == "tanh_6":
         conds.append(
             Condition(
@@ -505,7 +581,14 @@ def _card_forms_and_reach(indata, ymax=None):
     """The card's NP forms, |Y| endpoint (and its source) and lambda names."""
     entry = _corr_entry(indata)
     np_model, np_model_nu = forms_from_corr_config(entry["config"])
-    if ymax is None:
+    softplus_s = adp.softplus_settings(entry["config"])
+    if softplus_s is not None:
+        if ymax is not None:
+            raise ValueError(
+                "ymax= is incompatible with the all-Y tanh_2_softplus model"
+            )
+        y, y_source = np.inf, {"tanh_2_softplus": np.inf}
+    elif ymax is None:
         y, y_source = _binding_absY(indata)
     else:
         y, y_source = float(ymax), {"ymax=": float(ymax)}
@@ -514,6 +597,7 @@ def _card_forms_and_reach(indata, ymax=None):
         corr_tag=entry.get("tag"),
         np_model=np_model,
         np_model_nu=np_model_nu,
+        softplus_s=softplus_s,
         ymax=y,
         ymax_source=y_source,
         names=names,
@@ -586,7 +670,7 @@ def _make_regularizer_class():
         # without a fitter on the call stack: the param model to read
         param_model_override = None
 
-        def __init__(self, mapping, dtype):
+        def __init__(self, mapping, dtype, *, _for_constraints=False):
             super().__init__(mapping, dtype)
             self.dtype = dtype
             self.indata = mapping.indata
@@ -595,6 +679,11 @@ def _make_regularizer_class():
             self.inputs = _card_forms_and_reach(
                 self.indata, getattr(mapping, "ymax", None)
             )
+            if self.inputs["np_model"] == adp.SOFTPLUS_FORM and not _for_constraints:
+                raise ValueError(
+                    "NPDampingWall does not support tanh_2_softplus; "
+                    "use NPDomainConstraints with trust-constr and margin=0"
+                )
             self.conditions = []
             self._idx, self._held, self._slot, self._frozen = {}, {}, {}, set()
             self._active, self._outer = [], []
@@ -663,6 +752,8 @@ def _make_regularizer_class():
                 smallb=self.smallb,
                 margin=self.margin,
                 lambda_inf_ref=float(full0[slots["lambda_inf"]]),
+                softplus_s=self.inputs["softplus_s"],
+                tf=tf,
             )
             conditions = [
                 reduce_interior(c, self._held, self._frozen, tf)
@@ -750,7 +841,10 @@ def _make_constraints_class():
         def __init__(self, indata, *args, **kwargs):
             super().__init__(indata)
             mapping = _lazy_class("NPDampingMapping").parse_args(indata, *args)
-            self._wall = _lazy_class("NPDampingWall")(mapping, indata.dtype)
+            # Reuse the layout and rows without enabling them as a penalty.
+            self._wall = _lazy_class("NPDampingWall")(
+                mapping, indata.dtype, _for_constraints=True
+            )
 
         def set_layout(self, parms):
             self._wall.set_expectations(None, None, parms=parms)
