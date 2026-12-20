@@ -706,5 +706,10 @@ def main():
     return 1 if FAIL else 0
 
 
+def test_damping_wall_regressions():
+    FAIL.clear()
+    assert main() == 0
+
+
 if __name__ == "__main__":
     sys.exit(main())
