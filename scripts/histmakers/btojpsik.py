@@ -2,10 +2,8 @@ import os
 
 import hist
 import matplotlib.pyplot as plt
-import ROOT
 
 import narf
-import wremnants.production.muon_calibration as muon_calibration
 from wremnants.production import btojpsik_selections, muon_calibration
 from wremnants.production.btojpsik_axes import all_butojpsik_axes
 from wremnants.production.datasets.dataset_tools import getDatasets
@@ -54,6 +52,10 @@ parser = parsing.set_parser_default(
 )
 parser = parsing.set_parser_default(parser, "excludeProcs", ["QCD"])
 
+parser.add_argument(
+    "--kaonResponseFile",
+    help="Kaon quantile-spline coefficients (.npz) for the selected reconstruction",
+)
 args = parser.parse_args()
 
 logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
@@ -110,14 +112,16 @@ calib_filepaths = common.calib_filepaths
     central=True,
 )
 
-logger.debug(
-    f"making diff weights helper with calib file {calib_filepaths['kaon_tflite_file']}"
-)
-diff_weights_helper = (
-    ROOT.wrem.SplinesDifferentialWeightsHelper(calib_filepaths["kaon_tflite_file"])
-    if (args.muonScaleVariation == "smearingWeightsSplines" or args.validationHists)
-    else None  # smearingWeightsSplines is default
-)
+diff_weights_helper = None
+if (
+    args.includeKaonScaleVariations
+    and args.muonScaleVariation == "smearingWeightsSplines"
+) or args.validationHists:
+    if not args.kaonResponseFile:
+        parser.error("Kaon spline weights require --kaonResponseFile")
+    diff_weights_helper = muon_calibration.make_quantile_spline_response_helper(
+        args.kaonResponseFile
+    )
 
 logger.debug(f"\n\n diff_weights_helper is None: {diff_weights_helper is None}")
 logger.debug(f"\n\n data_jpsi_crctn_helper is None: {data_jpsi_crctn_helper is None}")

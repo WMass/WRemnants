@@ -5,6 +5,7 @@ import hist
 import numpy as np
 import ROOT
 
+import narf.tfliteutils  # noqa: F401 (load the runtime for recoil_helper.hpp)
 from wremnants.production import generator_level_definitions
 from wremnants.utilities import binning, common, samples
 from wremnants.utilities.io_tools import input_tools

@@ -306,7 +306,7 @@ public:
 
   // Note: no ``response_weights`` column -- the trained network supplies
   // the full multiplicative reweight, so the spline-based dweightdqop
-  // linearisation isn't consulted (and the SplinesDifferentialWeightsHelper
+  // linearisation isn't consulted (and the quantile-spline helper
   // doesn't need to be evaluated at all when this helper is in use).
   out_tensor_t
   operator()(const RVec<float> &recPts, const RVec<float> &recEtas,
@@ -373,8 +373,9 @@ private:
 // Resolution-uncertainty drop-in (signature extended with gen kinematics)
 // ---------------------------------------------------------------------------
 //
-// Unlike the analytic SmearingUncertaintyHelperParametrized, which only
-// needs (pt_reco, η_reco) plus a precomputed ``dweightdsigmasq``, the
+// Unlike the analytic SmearingUncertaintyHelperParametrized, which works
+// from the precomputed response weights of the spline model (plus the reco
+// and gen curvature), the
 // network-based reweight needs the full (κ_reco, κ_gen, η_reco, η_gen,
 // φ_reco, φ_gen) tuple so we can form the model's y and c.  The signature
 // is therefore extended with the gen columns; the one call site in

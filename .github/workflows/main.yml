@@ -124,6 +124,7 @@ jobs:
           scripts/tests/test_theory_corr_name_flags.py
           scripts/tests/test_production_variations.py
           scripts/tests/test_muon_weight_helpers.py
+          scripts/tests/test_quantile_splines.py
           scripts/tests/test_bsm_theory_weights.py
           scripts/tests/test_np_damping_wall_c2.py
           scripts/tests/test_np_softplus.py

@@ -15,7 +15,7 @@ from wums import logging
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from wremnants.production import btojpsik_selections
+from wremnants.production import btojpsik_selections, muon_calibration
 
 narf.clingutils.Declare('#include "muon_calibration.hpp"')
 from wremnants.production.datasets.dataset_tools import getDatasets
@@ -31,7 +31,7 @@ parser.add_argument(
     "--ptCutoff",
     type=float,
     default=-1.0,
-    help="pT cutoff for input histograms to make_response_maps.py",
+    help="pT cutoff for response histograms",
 )
 parser.add_argument(
     "--testHelpers", action="store_true", help="test diff weights helper"
@@ -39,13 +39,16 @@ parser.add_argument(
 
 
 plot_dir = "/home/submit/pmlugato/public_html/mz/calibration/dweightdscale_checks/"
-tflite_postfix = ""
 corr_file = common.calib_filepaths["data_corrfile"]["lbl_massfit"]
 plot_all_kin_bins = False
 weight_hist_bins = 200
 weight_hist_range = (-0.2, 0.2)
 
 
+parser.add_argument(
+    "--kaonResponseFile",
+    help="Kaon quantile-spline coefficients (.npz) for the selected reconstruction",
+)
 args = parser.parse_args()
 
 era = args.era
@@ -78,8 +81,10 @@ nreps = 100
 smearing_helper_simple_multi = ROOT.wrem.SmearingHelperSimpleMulti[nreps](sigmarel)
 
 if args.testHelpers:
-    response_helper = ROOT.wrem.SplinesDifferentialWeightsHelper(
-        f"/ceph/submit/data/user/p/pmlugato/mz/calibration/kaon_response_{tflite_postfix}.tflite"
+    if not args.kaonResponseFile:
+        parser.error("--testHelpers requires --kaonResponseFile")
+    response_helper = muon_calibration.make_quantile_spline_response_helper(
+        args.kaonResponseFile
     )
 
 
