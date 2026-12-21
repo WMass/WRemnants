@@ -176,7 +176,7 @@ def define_two_muons(
     same_sign_charge=None,
 ):
     if same_sign_charge is not None:
-        # Same-sign control region: both muons carry charge `same_sign_charge`.
+        # Same-sign control region: select ++ or --, or both when q == 0.
         # The opposite-sign branches below separate the pair by charge, which
         # is impossible here -- both collections would resolve to the same
         # muons and select_z_candidate's "exactly one of each" filter could
@@ -184,14 +184,29 @@ def define_two_muons(
         # downstream depends on the ordering: the tag/probe assignment keys off
         # the _tag0 flags and the event parity, not the charge.
         q = int(same_sign_charge)
-        logger.debug(
-            f"Using same-sign selection, both muon collections have charge {q:+d}"
-        )
-        df = df.DefinePerSample(f"{name_first}_charge0", f"{q}")
-        df = df.DefinePerSample(f"{name_second}_charge0", f"{q}")
-        df = df.Define(
-            f"{name_first}_ssPool", f"{muons} && Muon_correctedCharge == {q}"
-        )
+        if q == 0:
+            logger.debug("Using same-sign selection for both ++ and -- muon pairs")
+            df = df.Define(
+                f"{name_first}_ssCharge",
+                f"Sum({muons} && Muon_correctedCharge == 1) >= 2 ? 1 "
+                f": (Sum({muons} && Muon_correctedCharge == -1) >= 2 ? -1 : 0)",
+            )
+            df = df.Define(f"{name_first}_charge0", f"{name_first}_ssCharge")
+            df = df.Define(f"{name_second}_charge0", f"{name_first}_ssCharge")
+            df = df.Define(
+                f"{name_first}_ssPool",
+                f"{muons} && {name_first}_ssCharge != 0 "
+                f"&& Muon_correctedCharge == {name_first}_ssCharge",
+            )
+        else:
+            logger.debug(
+                f"Using same-sign selection, both muon collections have charge {q:+d}"
+            )
+            df = df.DefinePerSample(f"{name_first}_charge0", f"{q}")
+            df = df.DefinePerSample(f"{name_second}_charge0", f"{q}")
+            df = df.Define(
+                f"{name_first}_ssPool", f"{muons} && Muon_correctedCharge == {q}"
+            )
         df = df.Define(
             name_first, f"wrem::nth_by_pt({name_first}_ssPool, Muon_correctedPt, 0)"
         )

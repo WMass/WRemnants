@@ -9,6 +9,7 @@ import ROOT
 import narf
 from wremnants.utilities import common
 from wremnants.utilities.io_tools import base_io
+from wremnants.utilities.quantiles import conditional_weights, marginal_cdf
 from wums import boostHistHelpers as hh
 from wums import ioutils, logging, output_tools
 
@@ -298,27 +299,13 @@ def make_quantile_helper(
         helper.axes = h.axes
         return helper
 
-    def cdf(arr):
-        cdf_arr = np.cumsum(arr, axis=0)
-        # Normalize to get values between 0 and 1
-        slices_norm = [-1 if i == 0 else slice(None) for i in range(len(arr.shape))]
-        slices_bc = [
-            np.newaxis if i == 0 else slice(None) for i in range(len(arr.shape))
-        ]
-        cdf_arr /= cdf_arr[*slices_norm][*slices_bc]
-        # if there are completely empty slices, set them to 0
-        cdf_arr = np.nan_to_num(cdf_arr, nan=0)
-        # first or last bin(s) could be negative, ensure values between 0 and 1
-        cdf_arr = np.minimum(1, np.maximum(0, cdf_arr))
-        return cdf_arr
-
     hIn = hIn.project(*axes, *dependent_axes)
 
     helpers = []
     if len(axes) in [1, 2]:
         # make 1D quantiles
         hFirst = hIn.project(axes[-1], *dependent_axes)
-        cdf_arr = cdf(hFirst.values(flow=True))
+        cdf_arr = marginal_cdf(hFirst.values(flow=True))
 
         hFirstOut = hist.Hist(*hFirst.axes, storage=hist.storage.Double())
         hFirstOut.values(flow=True)[...] = cdf_arr
@@ -335,20 +322,10 @@ def make_quantile_helper(
                     f"Can not make {n} quantiles from axis with {len(hIn.axes[axes[-1]])} bins"
                 )
 
-            for i in range(n):
-                lo = i / n
-                hi = (i + 1) / n
-                if hi == 1:
-                    mask = cdf_arr >= lo
-                else:
-                    mask = (cdf_arr >= lo) & (cdf_arr < hi)
-
-                arr = hIn.values(flow=True).copy()
-                if mask is not None:
-                    arr[:, ~mask] = 0
-                    arr = np.sum(arr, axis=1)
-
-                arr = cdf(arr)[:, np.newaxis, ...]
+            for mask, projected in conditional_weights(
+                hIn.values(flow=True), cdf_arr, n
+            ):
+                arr = marginal_cdf(projected)[:, np.newaxis, ...]
                 arr = np.broadcast_to(arr, cdf_arr_second.shape)
                 mask_out = np.broadcast_to(mask[np.newaxis, ...], cdf_arr_second.shape)
                 cdf_arr_second = np.where(mask_out, arr, cdf_arr_second)

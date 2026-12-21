@@ -14,6 +14,7 @@ import ROOT
 import narf
 from wremnants.production import (
     generator_level_definitions,
+    insitu_mass,
     mcstat_folds,
     muon_calibration,
     muon_efficiencies_binned,
@@ -61,13 +62,54 @@ parser.add_argument(
     "--dileptonSameSign",
     type=str,
     default=None,
-    choices=["plus", "minus"],
+    choices=["plus", "minus", "both"],
     help="Build the dilepton pair, and hence the in-situ fail categories, from "
-    "SAME-sign muons of the given charge instead of opposite-sign. A control "
-    "region for the nonprompt background: prompt Z->mumu is opposite-sign, so "
-    "the same-sign yield is almost pure fakes and tests how well they are "
-    "modelled. ++ and -- are separate runs on purpose, since the fake "
-    "composition differs by charge.",
+    "SAME-sign muons ('plus' for ++, 'minus' for --, or 'both' for combined "
+    "++/-- control regions).",
+)
+parser.add_argument(
+    "--insituPromptOnlyFails",
+    action="store_true",
+    help="In the in-situ efficiency mode, keep only prompt MC pairs "
+    "(tagMuons_isPrompt0 && probeMuons_isPrompt0; genPartFlav in {1, 15}, "
+    "counting unmatched 0 as nonprompt) in failIso, failHLT, and failID, and "
+    "extract nonprompt Top for failIso/failHLT into a separate 'NonpromptTop' "
+    "output entry for the same-sign transfer.",
+)
+parser.add_argument(
+    "--splitPromptNonprompt",
+    action="store_true",
+    help="For MC in in-situ efficiency mode, additionally book {channel}_prompt "
+    "(both tag and probe prompt, genPartFlav in {1, 15}) and {channel}_nonprompt "
+    "(at least one nonprompt muon) histograms for every category.",
+)
+parser.add_argument(
+    "--failMllEdges",
+    type=float,
+    nargs="+",
+    metavar="GEV",
+    help="Add physical mass bins to the in-situ fail categories without changing the selected pair sign or MC composition. Use --insituMassBins for combined OS and SS production.",
+)
+parser.add_argument(
+    "--insituMassBins",
+    type=float,
+    nargs="*",
+    metavar="GEV",
+    help="Produce the OS nominal channel and both OS and SS fail categories with "
+    "a physical mll axis and the usual variations in one file. Implies "
+    "--insituPromptOnlyFails. Supply all mass edges including the analysis "
+    "window endpoints, or omit them for 2.5 GeV tails and one 70-105 GeV bin.",
+)
+parser.add_argument(
+    "--insituMassStudy",
+    nargs="?",
+    const="grid",
+    choices=["grid", "response", "tags"],
+    help="Only book mass spectra on the in-situ probe grids. Include OS and SS "
+    "in one pass and split MC by pair origin. Use --mll and --mllBinWidth "
+    "to choose the input grid for mass rebinning. The optional response mode "
+    "diagnoses the OS prompt dimuon mass template in Zmumu MC and data. "
+    "Use tags for a separate projection in probe isolation and associated photons.",
 )
 parser.add_argument(
     "--muonIsolation",
@@ -202,6 +244,19 @@ parser.add_argument(
     choices=["cvhideal", "cvh"],
     help="CVH refit branch used to define pass/fail in MC ('cvh' is always used in data). The default matches the refit actually applied to MC in the analysis (ideal geometry)",
 )
+parser.add_argument(
+    "--mll",
+    type=float,
+    nargs=2,
+    default=None,
+    help="Dilepton mass window (default: the Z window), filled in regular bins of --mllBinWidth",
+)
+parser.add_argument(
+    "--mllBinWidth",
+    type=float,
+    default=0.02,
+    help="Width of the mll bins (GeV) with --mll",
+)
 parser = parsing.set_parser_default(
     parser, "aggregateGroups", ["Diboson", "Top", "Wtaunu", "Wmunu"]
 )
@@ -210,8 +265,61 @@ parser = parsing.set_parser_default(
     parser, "pt", binning.get_default_ptbins(analysis_label)
 )
 args = parser.parse_args()
+fail_mass_axis = None
+if args.insituMassBins is not None:
+    try:
+        fail_mass_axis = insitu_mass.production_axis(
+            args, args.mll if args.mll is not None else binning.get_default_mz_window()
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    args.insituMassBins = fail_mass_axis.edges.tolist()
+    args.insituPromptOnlyFails = True
+    # Stream unscaled datasets to the same file, as in the W histmaker.
+    # Datagroups applies the luminosity and combines the individual samples.
+    if args.sequentialEventLoops:
+        args.noScaleToData = True
+        args.aggregateGroups = []
+if args.insituMassStudy:
+    if (
+        not args.insituEffMCFile
+        or args.dileptonSameSign
+        or args.insituPromptOnlyFails
+        or args.splitPromptNonprompt
+    ):
+        parser.error(
+            "--insituMassStudy needs --insituEffMCFile and includes both signs and all pair origins"
+        )
+    if args.unfolding or args.makeInsituEffMC or args.makeUTQuantileHists:
+        parser.error("--insituMassStudy is a standalone diagnostic mode")
+    args.onlyMainHistograms = True
+    args.noAuxiliaryHistograms = True
+if args.insituPromptOnlyFails and args.splitPromptNonprompt:
+    parser.error(
+        "--splitPromptNonprompt and --insituPromptOnlyFails are mutually exclusive"
+    )
+if args.mll is not None and (
+    not all(math.isfinite(x) for x in [*args.mll, args.mllBinWidth])
+    or args.mllBinWidth <= 0
+    or round((args.mll[1] - args.mll[0]) / args.mllBinWidth) < 1
+):
+    parser.error(
+        "--mll and --mllBinWidth must define at least one positive-width mass bin"
+    )
 
 logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
+if fail_mass_axis is not None:
+    logger.info(
+        f"OS signal and OS + SS prompt-only fail templates, mll edges {args.insituMassBins}"
+    )
+    if args.onlyMainHistograms:
+        logger.warning(
+            "--onlyMainHistograms skips the variations needed by the in-situ efficiency fit"
+        )
+    if args.sequentialEventLoops:
+        logger.info(
+            "Writing raw per-dataset histograms for normalization and grouping in Datagroups"
+        )
 
 if args.responseGenBinning != "none" and not args.unfolding:
     raise ValueError("--responseGenBinning needs --unfolding")
@@ -227,12 +335,13 @@ if insituMode and not args.useDileptonTriggerSelection:
     logger.info("In-situ efficiency mode: forcing the dilepton trigger selection")
 useDileptonTriggerSelection = args.useDileptonTriggerSelection or insituMode
 
-# None -> opposite sign (the default); +-1 -> same-sign control region
-sameSignCharge = {None: None, "plus": 1, "minus": -1}[args.dileptonSameSign]
+# None -> opposite sign (the default); +-1 -> ++/--, 0 -> combined ++/--
+sameSignCharge = {None: None, "plus": 1, "minus": -1, "both": 0}[args.dileptonSameSign]
 if sameSignCharge is not None:
+    q_desc = "++/--" if sameSignCharge == 0 else f"{sameSignCharge:+d}"
     logger.warning(
-        f"SAME-SIGN control region: both muons required to have charge "
-        f"{sameSignCharge:+d}. This is not the signal selection."
+        f"SAME-SIGN control region: both muons required to have same charge "
+        f"({q_desc}). This is not the signal selection."
     )
 
 if not insituMode:
@@ -240,6 +349,8 @@ if not insituMode:
         ("--insituSFFile", args.insituSFFile),
         ("--utQuantileFile", args.utQuantileFile),
         ("--makeUTQuantileHists", args.makeUTQuantileHists),
+        ("--insituPromptOnlyFails", args.insituPromptOnlyFails),
+        ("--splitPromptNonprompt", args.splitPromptNonprompt),
     ):
         if val:
             raise ValueError(
@@ -308,7 +419,7 @@ datasets = getDatasets(
 )
 
 # dilepton invariant mass cuts
-mass_min, mass_max = binning.get_default_mz_window()
+mass_min, mass_max = binning.get_default_mz_window() if args.mll is None else args.mll
 axis_mll_wide = hist.axis.Regular(200, 0, 200, name="mll")
 
 ewMassBins = binning.make_bw_binning(mass=91.1535, width=2.4932, initialStep=0.010)
@@ -334,36 +445,45 @@ else:
 
 # available axes for dilepton validation plots
 all_axes = {
-    "mll": hist.axis.Variable(
-        [
-            60,
-            70,
-            75,
-            78,
-            80,
-            82,
-            84,
-            85,
-            86,
-            87,
-            88,
-            89,
-            90,
-            91,
-            92,
-            93,
-            94,
-            95,
-            96,
-            97,
-            98,
-            100,
-            102,
-            105,
-            110,
-            120,
-        ],
-        name="mll",
+    "mll": (
+        hist.axis.Variable(
+            [
+                60,
+                70,
+                75,
+                78,
+                80,
+                82,
+                84,
+                85,
+                86,
+                87,
+                88,
+                89,
+                90,
+                91,
+                92,
+                93,
+                94,
+                95,
+                96,
+                97,
+                98,
+                100,
+                102,
+                105,
+                110,
+                120,
+            ],
+            name="mll",
+        )
+        if args.mll is None
+        else hist.axis.Regular(
+            int(round((mass_max - mass_min) / args.mllBinWidth)),
+            mass_min,
+            mass_max,
+            name="mll",
+        )
     ),
     "yll": axis_yll,
     "absYll": axis_absYll,
@@ -575,6 +695,27 @@ else:
         "probeMuons_pt0",
         "probeMuons_recoUT0",
     ]
+
+if args.failMllEdges is not None:
+    if not insituMode or args.insituMassStudy or fail_mass_axis is not None:
+        parser.error("--failMllEdges requires single-sign in-situ production")
+    edges = np.asarray(args.failMllEdges)
+    if edges.size < 2 or not np.all(np.isfinite(edges)) or np.any(np.diff(edges) <= 0):
+        parser.error("--failMllEdges needs finite, increasing edges")
+    if edges[0] != mass_min or edges[-1] != mass_max:
+        logger.warning(
+            "The flowless fail mass axis does not span the selected mass window"
+        )
+    axis_mll_fail = hist.axis.Variable(
+        edges, name="mll", underflow=False, overflow=False
+    )
+    for probe_axes, probe_cols in (
+        (axes_probe_ID, cols_probe_ID),
+        (axes_probe_failHLT, cols_probe_failHLT),
+        (axes_probe_failIso, cols_probe_failIso),
+    ):
+        probe_axes.append(axis_mll_fail)
+        probe_cols.append("mll")
 
 # Probe binning used to measure our own MC efficiency (effMC) for the in-situ
 # muon efficiency method, defined centrally (shared with the single-muon
@@ -1086,12 +1227,15 @@ def build_graph(df, dataset):
             dxybsCut=args.dxybs,
             condition=">=",
         )
-        df = muon_selections.define_two_muons(
-            df,
-            dilepton=True,
-            muons="insituProbeMuons",
-            same_sign_charge=sameSignCharge,
-        )
+        if args.insituMassStudy or fail_mass_axis is not None:
+            df = insitu_mass.define_pair(df)
+        else:
+            df = muon_selections.define_two_muons(
+                df,
+                dilepton=True,
+                muons="insituProbeMuons",
+                same_sign_charge=sameSignCharge,
+            )
     else:
         passIsoBoth = args.muonIsolation[0] + args.muonIsolation[1] == 2
         df = muon_selections.select_good_muons(
@@ -1135,7 +1279,9 @@ def build_graph(df, dataset):
 
     # Retain the wide mass validation spectrum in the standard dilepton
     # selection. In-situ categories use the selected fit window throughout.
-    wide_validation = not insituMode and not args.noAuxiliaryHistograms
+    wide_validation = (
+        not insituMode and args.mll is None and not args.noAuxiliaryHistograms
+    )
     mass_window = (
         axis_mll_wide.edges[[0, -1]] if wide_validation else (mass_min, mass_max)
     )
@@ -1430,6 +1576,20 @@ def build_graph(df, dataset):
             )
             weight_expr += "*weight_pixel_multiplicity"
 
+        if insituMode:
+            # Per-leg prompt-muon flag (NanoAOD Muon_genPartFlav: 1 = prompt,
+            # 15 = from prompt tau). Used by the in-situ efficiency helpers so
+            # nonprompt/fake muons (heavy flavor, decay-in-flight, unmatched) do
+            # not receive prompt scale factors or fail-factor variations.
+            df = df.Define(
+                "firstMuons_isPrompt0",
+                "(Muon_genPartFlav[firstMuons][0] == 1) || (Muon_genPartFlav[firstMuons][0] == 15)",
+            )
+            df = df.Define(
+                "secondMuons_isPrompt0",
+                "(Muon_genPartFlav[secondMuons][0] == 1) || (Muon_genPartFlav[secondMuons][0] == 15)",
+            )
+
         # Iterative in-situ SF (iteration >= 1): fold the post-fit central
         # reweight W(theta_central) into the *experimental* weight here -- exactly
         # like the reco/tracking SF above -- so it is part of nominal_weight
@@ -1462,7 +1622,7 @@ def build_graph(df, dataset):
                 "(insituW_firstTag && insituW_secondTag) ? isEvenEvent "
                 ": static_cast<bool>(!insituW_firstTag)",
             )
-            for _v in ["pt0", "eta0", "charge0", "tnpUT0"]:
+            for _v in ["pt0", "eta0", "charge0", "tnpUT0", "isPrompt0"]:
                 df = df.Define(
                     f"insituW_probe_{_v}",
                     f"insituW_probeIsFirst ? firstMuons_{_v} : secondMuons_{_v}",
@@ -1488,10 +1648,12 @@ def build_graph(df, dataset):
                     "insituW_probe_eta0",
                     "insituW_probe_charge0",
                     "insituW_probe_tnpUT0",
+                    "insituW_probe_isPrompt0",
                     "insituW_tag_pt0",
                     "insituW_tag_eta0",
                     "insituW_tag_charge0",
                     "insituW_tag_tnpUT0",
+                    "insituW_tag_isPrompt0",
                     "insituW_cat",
                 ],
             )
@@ -1520,6 +1682,8 @@ def build_graph(df, dataset):
         if dataset.group == "Top":
             # the size of the top pt reweighting itself is taken as its uncertainty
             df = df.Define("nominal_weight_noTopPt", "nominal_weight/topPtWeight")
+            if insituMode:
+                df = top_corrections.define_top_theory_weights(df, dataset.name)
 
         df = df.Define(
             "Mupluscor_mom4",
@@ -1703,8 +1867,8 @@ def build_graph(df, dataset):
             "firstMuons_tag0 ? firstMuons_charge0 : secondMuons_charge0",
         )
         if not dataset.is_data:
-            # gen-level uT used by the in-situ helper (matches SMP-23-002 SF
-            # parameterisation; only MC events are reweighted)
+            # gen-level uT and prompt flag used by the in-situ helper (matches
+            # SMP-23-002 SF parameterisation; only prompt MC legs are reweighted)
             df_1HLT = df_1HLT.Define(
                 "probeMuons_tnpUT0",
                 "firstMuons_tag0 ? secondMuons_tnpUT0 : firstMuons_tnpUT0",
@@ -1712,6 +1876,14 @@ def build_graph(df, dataset):
             df_1HLT = df_1HLT.Define(
                 "tagMuons_tnpUT0",
                 "firstMuons_tag0 ? firstMuons_tnpUT0 : secondMuons_tnpUT0",
+            )
+            df_1HLT = df_1HLT.Define(
+                "probeMuons_isPrompt0",
+                "firstMuons_tag0 ? secondMuons_isPrompt0 : firstMuons_isPrompt0",
+            )
+            df_1HLT = df_1HLT.Define(
+                "tagMuons_isPrompt0",
+                "firstMuons_tag0 ? firstMuons_isPrompt0 : secondMuons_isPrompt0",
             )
 
         df_1HLT_passID = df_1HLT.Filter("probeMuons_passID0 == 1")
@@ -1758,6 +1930,14 @@ def build_graph(df, dataset):
             df_2HLT = df_2HLT.Define(
                 "tagMuons_tnpUT0",
                 "isEvenEvent ? secondMuons_tnpUT0 : firstMuons_tnpUT0",
+            )
+            df_2HLT = df_2HLT.Define(
+                "probeMuons_isPrompt0",
+                "isEvenEvent ? firstMuons_isPrompt0 : secondMuons_isPrompt0",
+            )
+            df_2HLT = df_2HLT.Define(
+                "tagMuons_isPrompt0",
+                "isEvenEvent ? secondMuons_isPrompt0 : firstMuons_isPrompt0",
             )
 
         df_2HLT_passIso = df_2HLT.Filter("probeMuons_passIso0 == 1")
@@ -1834,6 +2014,36 @@ def build_graph(df, dataset):
                 "cols": cols_probe_ID,
             },
         }
+        if args.insituMassStudy == "response":
+            return (
+                insitu_mass.book_response(
+                    dfs,
+                    dataset,
+                    all_axes["mll"],
+                    axis_pt_failID,
+                    isoBranch,
+                    isoThreshold,
+                ),
+                weightsum,
+            )
+        if args.insituMassStudy:
+            return (
+                insitu_mass.book(
+                    dfs,
+                    dataset,
+                    all_axes["mll"],
+                    axes_probe_ID,
+                    cols_probe_ID,
+                    tags=(
+                        (isoBranch, isoThreshold)
+                        if args.insituMassStudy == "tags"
+                        else None
+                    ),
+                ),
+                weightsum,
+            )
+        if args.insituPromptOnlyFails:
+            dfs = insitu_mass.prompt_fail_regions(dfs, dataset, fail_mass_axis)
     else:
         # classic tag-and-probe analysis: single nominal channel, no
         # in-situ fit categories
@@ -2118,6 +2328,13 @@ def build_graph(df, dataset):
         df = info["df"]
         axes = info["axes"]
         cols = info["cols"]
+        # Avoid multiplying the auxiliary helicity and gradient tensors by
+        # the mass bins and pair signs. The in-situ fit uses neither tensor.
+        skip_aux = (
+            fail_mass_axis is not None
+            and args.noAuxiliaryHistograms
+            and channel != "nominal"
+        )
 
         if dataset.is_data:
             if args.nToysMC > 0:
@@ -2156,6 +2373,20 @@ def build_graph(df, dataset):
 
             results.append(df.HistoBoost(channel, axes, [*cols, "nominal_weight"]))
 
+            if args.splitPromptNonprompt and args.insituEffMCFile is not None:
+                results.append(
+                    df.Filter("tagMuons_isPrompt0 && probeMuons_isPrompt0").HistoBoost(
+                        f"{channel}_prompt", axes, [*cols, "nominal_weight"]
+                    )
+                )
+                results.append(
+                    df.Filter(
+                        "!(tagMuons_isPrompt0 && probeMuons_isPrompt0)"
+                    ).HistoBoost(
+                        f"{channel}_nonprompt", axes, [*cols, "nominal_weight"]
+                    )
+                )
+
             if dataset.group == "Top":
                 systematics.add_syst_hist(
                     results,
@@ -2165,7 +2396,12 @@ def build_graph(df, dataset):
                     [*cols, "nominal_weight_noTopPt"],
                 )
 
-            if isZ:
+                if insituMode:
+                    top_corrections.add_top_theory_hists(
+                        results, df, axes, cols, base_name=channel
+                    )
+
+            if isZ and not skip_aux:
                 # theory agnostic stuff
                 theoryAgnostic_axes, theoryAgnostic_cols = (
                     binning.get_theoryAgnostic_axes(
@@ -2303,7 +2539,7 @@ def build_graph(df, dataset):
                         for_wmass=False,
                     )
 
-        if not dataset.is_data:
+        if not dataset.is_data and not skip_aux:
             fold = common.mc_stat_fold_axis_name
             axes_nofold = [a for a in axes if a.name != fold]
             cols_nofold = [c for c in cols if c != fold]
@@ -2368,7 +2604,7 @@ def build_graph(df, dataset):
                     muon_insitu_efficiency_helper,
                     axes,
                     cols,
-                    category=channel,
+                    category=info.get("category", channel),
                     base_name=channel,
                 )
 
@@ -2659,12 +2895,34 @@ def build_graph(df, dataset):
 
 
 logger.debug(f"Datasets are {[d.name for d in datasets]}")
-resultdict = narf.build_and_run(datasets[::-1], build_graph)
 
-if not args.noScaleToData:
-    scale_to_data(resultdict)
-    aggregate_groups(datasets, resultdict, args.aggregateGroups)
+# The mass axis multiplies the size of every efficiency and theory variation.
+# With sequential loops hold only one dataset's tensors at a time.
+stream = fail_mass_axis is not None and args.sequentialEventLoops
+dataset_sets = ([d] for d in reversed(datasets)) if stream else [datasets]
+for batch in dataset_sets:
+    resultdict = narf.build_and_run(batch[::-1], build_graph)
+    if not args.noScaleToData:
+        scale_to_data(resultdict)
+        aggregate_groups(batch, resultdict, args.aggregateGroups)
+    if args.insituPromptOnlyFails:
+        top_names = ["Top"]
+        top_names.extend(d.name for d in batch if d.group == "Top")
+        insitu_mass.extract_nonprompt_top(resultdict, top_names)
+    if fail_mass_axis is not None:
+        for dataset in batch:
+            if dataset.is_data:
+                insitu_mass.add_mass_volumes(
+                    resultdict[dataset.name],
+                    {
+                        "failIso": quantile_helper_failIso,
+                        "failHLT": quantile_helper_failHLT,
+                    },
+                )
 
-write_analysis_output(
-    resultdict, f"{os.path.basename(__file__).replace('py', 'hdf5')}", args
-)
+    outfile = write_analysis_output(
+        resultdict, f"{os.path.basename(__file__).replace('py', 'hdf5')}", args
+    )
+    if stream:
+        args.appendOutputFile = outfile
+        del resultdict

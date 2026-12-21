@@ -122,10 +122,15 @@ protected:
 
   // Shared response computation. WithTag adds the (always-passing idip &
   // trigger) tag leg at compile time; for the single-leg helper it is elided.
+  // Nonprompt legs (is_prompt == false) are left untouched (zero gradient,
+  // factor 1) so prompt-muon scale factors and fail-factor derivatives are
+  // never applied to fake or heavy-flavor muons.
   template <bool WithTag>
   tensor_t compute(float probe_pt, float probe_eta, int probe_charge,
-                   float probe_ut, float tag_pt, float tag_eta, int tag_charge,
-                   float tag_ut, int category, double nominal_weight) const {
+                   float probe_ut, bool probe_is_prompt, float tag_pt,
+                   float tag_eta, int tag_charge, float tag_ut,
+                   bool tag_is_prompt, int category,
+                   double nominal_weight) const {
 
     tensor_t res;
     res.setConstant(nominal_weight);
@@ -136,32 +141,43 @@ protected:
     // tag leg always passes idip and trigger (two-leg topology only); the
     // passing factor 1+P is MC-free, so no effMC is read for it
     if constexpr (WithTag) {
-      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
-      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true);
+      if (tag_is_prompt) {
+        accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
+        accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true);
+      }
     }
 
-    switch (category) {
-    case 0: // nominal: probe passes idip, trigger, iso
-      accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, IDIP, true);
-      accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, TRIG, true);
-      accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, ISO, true);
-      break;
-    case 1: // failIso: probe passes idip, trigger, fails iso
-      accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, IDIP, true);
-      accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, TRIG, true);
-      accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, ISO, false);
-      break;
-    case 2: // failHLT: probe passes idip, fails trigger
-      accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, IDIP, true);
-      accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
-                 false);
-      break;
-    case 3: // failID: probe fails idip
-      accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
-                 false);
-      break;
-    default:
-      break;
+    if (probe_is_prompt) {
+      switch (category) {
+      case 0: // nominal: probe passes idip, trigger, iso
+        accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
+                   true);
+        accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
+                   true);
+        accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, ISO,
+                   true);
+        break;
+      case 1: // failIso: probe passes idip, trigger, fails iso
+        accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
+                   true);
+        accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
+                   true);
+        accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, ISO,
+                   false);
+        break;
+      case 2: // failHLT: probe passes idip, fails trigger
+        accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
+                   true);
+        accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
+                   false);
+        break;
+      case 3: // failID: probe fails idip
+        accumulate(grad, probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
+                   false);
+        break;
+      default:
+        break;
+      }
     }
 
     // store the per-coefficient log-normal response w_nom * exp(delta*dlnW/dt)
@@ -340,46 +356,52 @@ protected:
   }
 
   // Central MC reweight W(theta_central) = product of per-leg/step factors over
-  // the tested steps of the category. 1.0 at theta_central = 0.
+  // the tested steps of the category. 1.0 at theta_central = 0, and 1.0 for any
+  // nonprompt leg (is_prompt == false).
   template <bool WithTag>
   double central_weight(float probe_pt, float probe_eta, int probe_charge,
-                        float probe_ut, float tag_pt, float tag_eta,
-                        int tag_charge, float tag_ut, int category) const {
+                        float probe_ut, bool probe_is_prompt, float tag_pt,
+                        float tag_eta, int tag_charge, float tag_ut,
+                        bool tag_is_prompt, int category) const {
     double W = 1.0;
     if constexpr (WithTag) {
-      // tag leg always passes: weight 1+P, MC-free
-      W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
-      W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true);
+      if (tag_is_prompt) {
+        // tag leg always passes: weight 1+P, MC-free
+        W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
+        W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true);
+      }
     }
-    switch (category) {
-    case 0: // nominal
-      W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
-                          true);
-      W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
-                          true);
-      W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, ISO,
-                          true);
-      break;
-    case 1: // failIso
-      W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
-                          true);
-      W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
-                          true);
-      W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, ISO,
-                          false);
-      break;
-    case 2: // failHLT
-      W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
-                          true);
-      W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
-                          false);
-      break;
-    case 3: // failID
-      W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
-                          false);
-      break;
-    default:
-      break;
+    if (probe_is_prompt) {
+      switch (category) {
+      case 0: // nominal
+        W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
+                            true);
+        W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
+                            true);
+        W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, ISO,
+                            true);
+        break;
+      case 1: // failIso
+        W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
+                            true);
+        W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
+                            true);
+        W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, ISO,
+                            false);
+        break;
+      case 2: // failHLT
+        W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
+                            true);
+        W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, TRIG,
+                            false);
+        break;
+      case 3: // failID
+        W *= central_factor(probe_pt, probe_eta, probe_charge, probe_ut, IDIP,
+                            false);
+        break;
+      default:
+        break;
+      }
     }
     // Each factor is checked positive in central_factor (throws otherwise), so
     // the product W stays finite and positive.
@@ -429,12 +451,13 @@ public:
   using typename Base::tensor_t;
 
   tensor_t operator()(float probe_pt, float probe_eta, int probe_charge,
-                      float probe_ut, float tag_pt, float tag_eta,
-                      int tag_charge, float tag_ut, int category,
+                      float probe_ut, bool probe_is_prompt, float tag_pt,
+                      float tag_eta, int tag_charge, float tag_ut,
+                      bool tag_is_prompt, int category,
                       double nominal_weight) const {
-    return this->template compute<true>(probe_pt, probe_eta, probe_charge,
-                                        probe_ut, tag_pt, tag_eta, tag_charge,
-                                        tag_ut, category, nominal_weight);
+    return this->template compute<true>(
+        probe_pt, probe_eta, probe_charge, probe_ut, probe_is_prompt, tag_pt,
+        tag_eta, tag_charge, tag_ut, tag_is_prompt, category, nominal_weight);
   }
 };
 
@@ -452,11 +475,11 @@ public:
   using typename Base::tensor_t;
 
   tensor_t operator()(float probe_pt, float probe_eta, int probe_charge,
-                      float probe_ut, int category,
+                      float probe_ut, bool probe_is_prompt, int category,
                       double nominal_weight) const {
-    return this->template compute<false>(probe_pt, probe_eta, probe_charge,
-                                         probe_ut, 0.0f, 0.0f, 0, 0.0f,
-                                         category, nominal_weight);
+    return this->template compute<false>(
+        probe_pt, probe_eta, probe_charge, probe_ut, probe_is_prompt, 0.0f,
+        0.0f, 0, 0.0f, false, category, nominal_weight);
   }
 };
 
@@ -475,11 +498,12 @@ public:
   using Base::Base;
 
   double operator()(float probe_pt, float probe_eta, int probe_charge,
-                    float probe_ut, float tag_pt, float tag_eta, int tag_charge,
-                    float tag_ut, int category) const {
+                    float probe_ut, bool probe_is_prompt, float tag_pt,
+                    float tag_eta, int tag_charge, float tag_ut,
+                    bool tag_is_prompt, int category) const {
     return this->template central_weight<true>(
-        probe_pt, probe_eta, probe_charge, probe_ut, tag_pt, tag_eta,
-        tag_charge, tag_ut, category);
+        probe_pt, probe_eta, probe_charge, probe_ut, probe_is_prompt, tag_pt,
+        tag_eta, tag_charge, tag_ut, tag_is_prompt, category);
   }
 };
 
@@ -496,10 +520,10 @@ public:
   using Base::Base;
 
   double operator()(float probe_pt, float probe_eta, int probe_charge,
-                    float probe_ut, int category) const {
-    return this->template central_weight<false>(probe_pt, probe_eta,
-                                                probe_charge, probe_ut, 0.0f,
-                                                0.0f, 0, 0.0f, category);
+                    float probe_ut, bool probe_is_prompt, int category) const {
+    return this->template central_weight<false>(
+        probe_pt, probe_eta, probe_charge, probe_ut, probe_is_prompt, 0.0f,
+        0.0f, 0, 0.0f, false, category);
   }
 };
 

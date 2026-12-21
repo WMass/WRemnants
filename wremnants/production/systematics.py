@@ -883,6 +883,7 @@ def add_muon_insitu_efficiency_hists(
         f"{probe_collection}_eta0",
         f"{probe_collection}_charge0",
         f"{probe_collection}_tnpUT0",
+        f"{probe_collection}_isPrompt0",
     ]
     tag_cols = (
         []
@@ -892,6 +893,7 @@ def add_muon_insitu_efficiency_hists(
             f"{tag_collection}_eta0",
             f"{tag_collection}_charge0",
             f"{tag_collection}_tnpUT0",
+            f"{tag_collection}_isPrompt0",
         ]
     )
     df = df.Define(

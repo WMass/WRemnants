@@ -1636,7 +1636,7 @@ def build_graph(df, dataset):
         df = muon_selections.define_muon_uT_variable(
             df,
             isWorZ,
-            smooth3dsf=args.smooth3dsf,
+            smooth3dsf=makeInsituEff or args.smooth3dsf,
             colNamePrefix="goodMuons",
             addWithTnpMuonVar=useTnpMuonVarForSF,
         )
@@ -1726,6 +1726,14 @@ def build_graph(df, dataset):
             )
             weight_expr += "*weight_pixel_multiplicity"
 
+        if makeInsituEff:
+            # Only prompt muons and their prompt tau descendants receive
+            # in-situ ID, trigger and isolation factors.
+            df = df.Define(
+                "goodMuons_isPrompt0",
+                "(Muon_genPartFlav[goodMuons][0] == 1) || (Muon_genPartFlav[goodMuons][0] == 15)",
+            )
+
         # Iterative in-situ SF (iteration >= 1): fold the post-fit central reweight
         # W(theta_central) into the experimental weight here -- like the reco/tracking
         # SF above -- so it is part of nominal_weight BEFORE
@@ -1747,6 +1755,7 @@ def build_graph(df, dataset):
                     "goodMuons_eta0",
                     "goodMuons_charge0",
                     "goodMuons_tnpUT0",
+                    "goodMuons_isPrompt0",
                     "insituW_cat",
                 ],
             )
@@ -2680,6 +2689,11 @@ def build_graph(df, dataset):
                 axes,
                 [*cols, "nominal_weight_noTopPt"],
             )
+            if makeInsituEff:
+                df = top_corrections.define_top_theory_weights(df, dataset.name)
+                top_corrections.add_top_theory_hists(
+                    results, df, axes, cols, base_name="nominal"
+                )
 
         if (
             not args.noRecoil
