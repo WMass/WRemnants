@@ -388,9 +388,8 @@ RVec<double> smearGenQop(unsigned int run, unsigned int lumi,
                          const RVec<double> &qop) {
   // Draw once per original reco muon so overlapping selections agree.
   constexpr unsigned int smearGenQopSalt = 0x29137669u;
-  std::seed_seq seed{
-      run, lumi, static_cast<unsigned int>(event),
-      static_cast<unsigned int>(event >> 32), smearGenQopSalt};
+  std::seed_seq seed{run, lumi, static_cast<unsigned int>(event),
+                     static_cast<unsigned int>(event >> 32), smearGenQopSalt};
   std::mt19937 rng(seed);
   std::normal_distribution<double> gaussian;
   RVec<double> smeared;
@@ -1731,9 +1730,10 @@ public:
 
       const double qop = charge / pt / std::cosh(eta);
 
-      // ``sigmarel_ * qop`` is signed (qop is negative for q<0); std::normal_distribution
-      // requires stddev > 0. Sigmarel == 0 (legitimate "no smearing") collapses
-      // to a δ-function -- pass pt through unchanged in that case.
+      // ``sigmarel_ * qop`` is signed (qop is negative for q<0);
+      // std::normal_distribution requires stddev > 0. Sigmarel == 0 (legitimate
+      // "no smearing") collapses to a δ-function -- pass pt through unchanged
+      // in that case.
       const double dsigma = std::abs(sigmarel_ * qop);
 
       if (dsigma > 0.) {

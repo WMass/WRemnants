@@ -29,7 +29,7 @@ from wremnants.postprocessing.syst_tools import (
     scale_hist_up_down,
     scale_hist_up_down_corr_from_file,
 )
-from wremnants.production import helicity_utils
+from wremnants.production import helicity_utils, muon_efficiencies_insitu
 from wremnants.utilities import binning, common, parsing, theory_utils
 from wums import boostHistHelpers as hh
 from wums import logging, output_tools
@@ -79,9 +79,10 @@ def _build_fitvar_axlim(axlim_specs, fitvar):
     seen_axes = set()
     for axis, low, high in parsed_specs:
         if axis not in fitvar:
-            raise ValueError(
-                f"--axlim only accepts fit variables. Axis '{axis}' is not one of {fitvar}"
-            )
+            # channels of one combination do not share their fit variables, so
+            # an axis meant for one of them is simply absent from the others.
+            # Typos are caught up front against the union of all --fitvar.
+            continue
         if axis in seen_axes:
             raise ValueError(f"Duplicate axis '{axis}' passed to --axlim")
         seen_axes.add(axis)
@@ -174,6 +175,73 @@ def make_subparsers(parser, argv=None):
         default=None,
         choices=["unfolding", "theoryAgnosticNormVar", "theoryAgnosticPolVar"],
         help="Select analysis mode to run. Default is the traditional analysis",
+    )
+    parser.add_argument(
+        "--muonInsituEfficiency",
+        action="store_true",
+        help="Add the in-situ muon efficiency Chebyshev coefficients (per-category "
+        "ID/HLT/Iso) as unconstrained nuisances. Requires the histmaker to have been "
+        "run with --insituEffMCFile so the muonInsituEff histograms are present.",
+    )
+    parser.add_argument(
+        "--insituEffMCFile",
+        type=str,
+        nargs="+",
+        default=None,
+        help="MC efficiency pkl used by the histmaker for --muonInsituEfficiency. "
+        "Storing it as auxiliary data lets rabbit's InSituEfficiencyBound penalty "
+        "keep the fitted scale factors inside the physical region "
+        "(eMC*SF < 1); without it the unconstrained coefficients can leave it "
+        "where little data constrains them.",
+    )
+
+    parser.add_argument(
+        "--insituSFFile",
+        type=str,
+        default=None,
+        help="Accumulated theta_central pkl that the histmaker was run with "
+        "(--insituSFFile there). The bound must be imposed on the TOTAL scale "
+        "factor, 1 + P(theta_central) + delta*P(n); on iteration 0 this is None "
+        "and the offset is zero, but on later iterations omitting it applies the "
+        "bound at the wrong point.",
+    )
+    insitu_background = parser.add_mutually_exclusive_group()
+    insitu_background.add_argument(
+        "--insituMassFit",
+        action="store_true",
+        help="Fit a continuum in the OS fail channels of a combined --insituMassBins "
+        "input. Include mll in each fail --fitvar. Use the InsituMassModel flags "
+        "printed at setup to fit the rates and bin-integrated shapes in Rabbit.",
+    )
+    insitu_background.add_argument(
+        "--insituSSFile",
+        type=str,
+        default=None,
+        help="Same-sign dilepton HDF5. Pass the same Z file as for OS when produced "
+        "with --insituMassBins, or a separate file produced with --dileptonSameSign "
+        "both --insituPromptOnlyFails. Omit mll from the fail-channel fit variables "
+        "to integrate the mass bins. When set with --muonInsituEfficiency, adds "
+        "charge-integrated SS control channels (ss_failIso, ss_failHLT, ss_failID) "
+        "with no Z contribution and zero-variance analytic fake templates paired "
+        "with the OS fail channels. The SS controls retain separate nonprompt "
+        "top templates in failIso and failHLT. Use the InsituProbeModel flags "
+        "printed at setup to fit the shared OS and SS rates and shapes.",
+    )
+    parser.add_argument(
+        "--insituFakeOSSS",
+        type=float,
+        nargs=3,
+        default=[1.98, 2.43, 1.44],
+        metavar=("R_ISO", "R_HLT", "R_ID"),
+        help="Nominal OS/SS transfer factors R_OS/SS for analytic nonprompt fakes "
+        "in (failIso, failHLT, failID) when --insituSSFile is set.",
+    )
+    parser.add_argument(
+        "--insituFakeOSSSUnc",
+        type=float,
+        default=1.25,
+        help="Log-normal normalization uncertainty on R_OS/SS in each OS fail "
+        "channel when --insituSSFile is set (default: 1.25, i.e. +/-25%%).",
     )
 
     tmpKnownArgs, _ = parser.parse_known_args(argv)
@@ -568,6 +636,19 @@ def make_parser(parser=None, argv=None):
         default=[],
         nargs="*",
         help="Restrict axis to this range (assumes pairs of values by axis, with trailing axes optional)",
+    )
+    parser.add_argument(
+        "--decorrelateMuonCalibration",
+        action="store_true",
+        help="""
+        Give the muon momentum scale and resolution nuisances per-analysis names, so
+        they are not shared between inputs. Needed when W and Z are fitted together:
+        the calibration uncertainty of each measurement is its own, and leaving the
+        nuisances correlated lets the Z constrain the W's muon scale and resolution
+        (and vice versa). The nuisances are prefixed 'dilepton_' or 'singlelepton_';
+        their systematic groups (scaleCrctn, muonCalibration, ...) stay shared, so
+        impacts are still reported together.
+        """,
     )
     parser.add_argument(
         "--decorrSystByVar",
@@ -1057,6 +1138,20 @@ def make_parser(parser=None, argv=None):
         help="Add normalization uncertainty fully constrained across processes",
     )
     parser.add_argument(
+        "--logNormalBkgPerChannel",
+        type=float,
+        nargs="*",
+        default=None,
+        help="Per-channel normalization uncertainty on the dimuon backgrounds: "
+        "one value applied to (Wmunu+Wtaunu), Top and Diboson, three values in "
+        "that order applied to every channel, or one such triple per channel in "
+        "channel order (use 1.0 or 0 to skip a process). Uncorrelated between "
+        "channels on top of the shared cross-section uncertainties CMS_Top (6%%) "
+        "and CMS_VV (16%%). With --muonInsituEfficiency, if omitted, defaults to "
+        "1.50 (+/-50%%) on W in all dimuon channels and on Top in the fail "
+        "categories (failIso, failHLT, failID).",
+    )
+    parser.add_argument(
         "--logNormalWmunu",
         default=0,
         type=float,
@@ -1327,6 +1422,92 @@ def make_parser(parser=None, argv=None):
     return parser
 
 
+_INSITU_SS_PT_COARSE_EDGES = np.array(
+    [26.0, 28.0, 30.0, 32.0, 35.0, 38.0, 42.0, 45.0, 50.0, 65.0], dtype=np.float64
+)
+
+
+def _insitu_phase_space_volume(axes):
+    """Product of bin widths for kinematic axes and 1/size for charge axis if present."""
+    vol = np.ones([a.size for a in axes], dtype=np.float64)
+    for i, a in enumerate(axes):
+        if a.name == "charge":
+            w = np.full(a.size, 1.0 / a.size, dtype=np.float64)
+        else:
+            w = np.diff(a.edges).astype(np.float64)
+        shape = [1] * len(axes)
+        shape[i] = a.size
+        vol *= w.reshape(shape)
+    return vol
+
+
+def _insitu_ss_rebin(h, cat):
+    """Rebin a same-sign fail-region histogram to its validated 1q control-region grid."""
+    if cat == "failIso":
+        if "eta" in h.axes.name:
+            h = hh.rebinHist(h, "eta", np.linspace(-2.4, 2.4, 9))
+        if "pt" in h.axes.name:
+            h = hh.rebinHist(h, "pt", _INSITU_SS_PT_COARSE_EDGES)
+    elif cat == "failHLT":
+        if "pt" in h.axes.name:
+            h = hh.rebinHist(h, "pt", _INSITU_SS_PT_COARSE_EDGES)
+        if "charge" in h.axes.name:
+            h = hh.rebinHist(h, "charge", np.array([-2.0, 2.0]))
+    elif cat == "failID":
+        if "charge" in h.axes.name:
+            h = hh.rebinHist(h, "charge", np.array([-2.0, 2.0]))
+    return h
+
+
+def _insitu_fail_hist_name(hist_args, category, is_ss):
+    """Resolve the histogram prefix without changing the shared OS/SS category."""
+    if is_ss:
+        if hist_args.get("insituMassBins") is not None:
+            return f"ss_{category}"
+        if "dileptonSameSign" in hist_args and not hist_args["dileptonSameSign"]:
+            raise ValueError(
+                "--insituSSFile points to OS-only histograms. Use a combined "
+                "--insituMassBins file or a --dileptonSameSign both file."
+            )
+    return category
+
+
+def _add_insitu_mass_fake(writer, dg, category, channel):
+    """Seed a flat continuum in the physically allowed OS bins, with no SS prior."""
+    if dg.dataName not in dg.groups or not dg.groups[dg.dataName].members:
+        raise ValueError(
+            "--insituMassFit needs the data sample containing the mass-bin volumes"
+        )
+    data = dg.groups[dg.dataName]
+    # Only one copy of the geometry is needed, even with multiple data eras.
+    volume = dg.results[data.members[0].name]["output"][category + "_massVolume"].get()
+    original_edges = volume.axes["mll"].edges.copy()
+    if dg.globalAction:
+        volume = dg.globalAction(volume)
+    if dg.rebinOp:
+        volume = dg.rebinOp(volume)
+    # An originally forbidden interval must not gain weight through a
+    # merged bin. Change the edges at production when testing another grid.
+    if "mll" not in volume.axes.name or not np.array_equal(
+        volume.axes["mll"].edges, original_edges
+    ):
+        raise ValueError(
+            "Keep the original mll bins for --insituMassFit. Set edges with --insituMassBins."
+        )
+    volume = volume.project(*dg.fit_axes)
+    axes = writer.channels[channel]["axes"]
+    if tuple(volume.axes) != tuple(axes) or not volume.values().sum() > 0:
+        raise ValueError(f"Invalid or empty mass-fit phase space in {category}")
+    seed = max(1.0, 0.01 * data.hists[category].values().sum())
+    fake = hist.Hist(*axes, storage=hist.storage.Weight())
+    fake.values()[...] = volume.values() * (seed / volume.values().sum())
+    writer.add_process(fake, "Fake", channel, signal=False)
+    logger.info(
+        f"OS continuum in {category}, initial yield {seed:.2f}. Fit with "
+        f"--paramModel wremnants.postprocessing.insitu_mass.InsituMassModel {channel} {category}"
+    )
+
+
 def setup(
     writer,
     args,
@@ -1341,7 +1522,9 @@ def setup(
     unfolding_scalemap=None,
     base_group=None,
     unfolding_with_flow=False,
+    insitu_os_channel=None,
 ):
+    is_insitu_ss = insitu_os_channel is not None
     isUnfolding = args.analysisMode == "unfolding"
     isTheoryAgnostic = args.analysisMode in [
         "theoryAgnosticNormVar",
@@ -1372,11 +1555,21 @@ def setup(
             "Automatic removal of QCD MC from list of processes. Use --filterProcGroups 'QCD' or --addQCDMC to keep it"
         )
         args.excludeProcGroups.append("QCD")
-    filterGroup = args.filterProcGroups if args.filterProcGroups else None
-    excludeGroup = args.excludeProcGroups if args.excludeProcGroups else None
+    filterGroup = list(args.filterProcGroups) if args.filterProcGroups else None
+    excludeGroup = list(args.excludeProcGroups) if args.excludeProcGroups else []
+    if args.muonInsituEfficiency and args.insituSSFile is not None:
+        if inputBaseName == "nominal":
+            excludeGroup.append("NonpromptTop")
+        elif inputBaseName in ("failIso", "failHLT"):
+            excludeGroup.extend(["W", "Wmunu", "Wtaunu"])
+        elif inputBaseName == "failID":
+            excludeGroup.extend(["W", "Wmunu", "Wtaunu", "NonpromptTop"])
+        if is_insitu_ss:
+            excludeGroup.extend(["Z", "Zmumu", "Ztautau", "ZmumuLowMass"])
+    excludeGroup = list(dict.fromkeys(excludeGroup)) if excludeGroup else None
 
-    logger.debug(f"Filtering these groups of processes: {args.filterProcGroups}")
-    logger.debug(f"Excluding these groups of processes: {args.excludeProcGroups}")
+    logger.debug(f"Filtering these groups of processes: {filterGroup}")
+    logger.debug(f"Excluding these groups of processes: {excludeGroup}")
 
     xnorm = any(
         inputBaseName.startswith(x) for x in ["gen", "xnorm", "prefsr", "postfsr"]
@@ -1400,6 +1593,19 @@ def setup(
         xnorm=xnorm,
         splitGroups=["W", "Z"] if splitSignalGroups else False,
     )
+    # The OS mass continuum includes nonprompt top. SS instead retains its
+    # separate templates in failIso and failHLT.
+    if (
+        args.muonInsituEfficiency
+        and (args.insituMassFit or inputBaseName not in ("failIso", "failHLT"))
+        and "TopVV" in datagroups.groups
+        and "NonpromptTop" in (datagroups.groups["TopVV"].components or {})
+    ):
+        topvv = datagroups.groups["TopVV"]
+        drop_names = set(topvv.components.pop("NonpromptTop"))
+        drop_members = [m for m in topvv.members if m.name in drop_names]
+        if drop_members:
+            topvv.deleteMembers(drop_members)
 
     bsm_signals = []
     if args.addBSMProcess:
@@ -1467,6 +1673,62 @@ def setup(
     datagroups.no_constraint_patterns = no_constraint_patterns
 
     preselection_specs = _build_preselection_specs(args.presel, fitvar)
+    hist_base = inputBaseName
+    if args.muonInsituEfficiency and inputBaseName in ("failIso", "failHLT", "failID"):
+        hist_args = datagroups.getMetaInfo()["args"]
+        hist_base = _insitu_fail_hist_name(hist_args, inputBaseName, is_insitu_ss)
+        combined = hist_args.get("insituMassBins") is not None
+        if args.insituMassFit and (not combined or "mll" not in fitvar):
+            raise ValueError(
+                "--insituMassFit needs --insituMassBins input and mll in every fail --fitvar"
+            )
+        if args.insituMassFit:
+            if not {"eta", "pt"}.issubset(fitvar):
+                raise ValueError(
+                    f"--insituMassFit needs eta and pt in the {inputBaseName} --fitvar"
+                )
+            if inputBaseName != "failID" and not {
+                "recoUT_quantile",
+                "recoUT",
+            }.intersection(fitvar):
+                raise ValueError(
+                    f"--insituMassFit needs a recoil axis in the {inputBaseName} --fitvar"
+                )
+        if combined and not args.realData and fitresult_data is None:
+            logger.warning(
+                "The MC sum stored as data_obs omits the analytic Fake component. "
+                "Use --realData for observations or generate Asimov data in Rabbit."
+            )
+        if combined and not args.insituMassFit and not args.insituSSFile:
+            raise ValueError(
+                "Choose --insituSSFile or --insituMassFit for prompt-only fail templates"
+            )
+        if args.insituSSFile and "mll" in fitvar:
+            raise ValueError(
+                "Omit mll from the fail --fitvar when using the SS transfer"
+            )
+        if combined and "mll" not in fitvar:
+            # Integrate signed weights and sumw2 before the SS rebin and any
+            # per-bin clipping. Apply a requested mass cut before projecting.
+            mass_specs = tuple(
+                s for s in preselection_specs if s[0].split(":")[0] == "mll"
+            )
+            if mass_specs:
+                datagroups.setGlobalAction(
+                    lambda h: apply_preselection(h, specs=mass_specs)
+                )
+                preselection_specs = [
+                    s for s in preselection_specs if s not in mass_specs
+                ]
+            datagroups.setGlobalAction(
+                lambda h: h[{"mll": hist.sum}] if "mll" in h.axes.name else h
+            )
+
+    if is_insitu_ss:
+        datagroups.setGlobalAction(
+            lambda h, _cat=inputBaseName: _insitu_ss_rebin(h, _cat)
+        )
+
     if preselection_specs:
         datagroups.setGlobalAction(
             lambda h: apply_preselection(h, specs=tuple(preselection_specs))
@@ -1745,7 +2007,7 @@ def setup(
 
     era = datagroups.args_from_metadata("era")
 
-    datagroups.nominalName = inputBaseName
+    datagroups.nominalName = hist_base
     label = "W" if wmass else "Z"
     datagroups.setCustomSystGroupMapping(
         {
@@ -1785,9 +2047,16 @@ def setup(
     signalMatch = WMatch if wmass else ZMatch
     nonSignalMatch = ZMatch if wmass else WMatch
 
+    # Where W is not the signal it is a plain background and has no
+    # theory-correction histograms in dilepton/wlike outputs, so exclude it
+    # from V-sample process groups targeted by theory systematics.
+    bkgWMatch = [] if wmass else ["Wmunu", "Wtaunu"]
+
     wlike_vetoValidation = wlike and datagroups.args_from_metadata("validateVetoSF")
     datagroups.addProcessGroup(
-        "single_v_samples", startsWith=[*WMatch, *ZMatch], excludeMatch=dibosonMatch
+        "single_v_samples",
+        startsWith=[*WMatch, *ZMatch],
+        excludeMatch=[*dibosonMatch, *bkgWMatch],
     )
     # TODO consistently treat low mass drell yan as signal across full analysis
     datagroups.addProcessGroup(
@@ -1816,7 +2085,7 @@ def setup(
     datagroups.addProcessGroup(
         "single_vmu_samples",
         startsWith=[*WMatch, *ZMatch],
-        excludeMatch=[*dibosonMatch, "tau"],
+        excludeMatch=[*dibosonMatch, "tau", *bkgWMatch],
     )
     datagroups.addProcessGroup(
         "signal_samples", startsWith=signalMatch, excludeMatch=[*dibosonMatch, "tau"]
@@ -1829,7 +2098,7 @@ def setup(
     datagroups.addProcessGroup(
         "nonsignal_samples_inctau",
         startsWith=nonSignalMatch,
-        excludeMatch=dibosonMatch,
+        excludeMatch=[*dibosonMatch, *bkgWMatch],
     )
     datagroups.addProcessGroup(
         "MCnoQCD",
@@ -1849,7 +2118,7 @@ def setup(
     datagroups.addProcessGroup(
         "nonsignal_samples_noOutAcc",
         startsWith=nonSignalMatch,
-        excludeMatch=[*dibosonMatch, "tau", "OOA"],
+        excludeMatch=[*dibosonMatch, "tau", "OOA", *bkgWMatch],
     )
     datagroups.addProcessGroup(
         "signal_samples_inctau_noOutAcc",
@@ -1859,7 +2128,7 @@ def setup(
     datagroups.addProcessGroup(
         "nonsignal_samples_inctau_noOutAcc",
         startsWith=nonSignalMatch,
-        excludeMatch=[*dibosonMatch, "OOA"],
+        excludeMatch=[*dibosonMatch, "OOA", *bkgWMatch],
     )
 
     if not (isTheoryAgnostic or isUnfolding):
@@ -2022,7 +2291,11 @@ def setup(
         )
 
     decorwidth = args.decorMassWidth or any(x in args.noi for x in ["wwidth", "zwidth"])
-    if not (stat_only and constrainMass) and args.massVariation != 0:
+    if (
+        not (stat_only and constrainMass)
+        and args.massVariation != 0
+        and not is_insitu_ss
+    ):
         massVariation = 2.1 if (not wmass and constrainMass) else args.massVariation
         rabbit_helpers.add_V_mass_uncertainty(
             datagroups,
@@ -2035,7 +2308,17 @@ def setup(
             decorwidth=decorwidth,
         )
 
-    add_theory_uncertainties = not stat_only and not args.noTheoryUnc
+    if args.muonInsituEfficiency and not stat_only:
+        # in-situ ID/HLT/Iso efficiency Chebyshev coefficients as unconstrained
+        # nuisances; names are channel independent so they correlate across the
+        # 4 category channels (the cross-category in-situ constraint)
+        rabbit_helpers.add_muon_insitu_efficiency_systs(
+            datagroups, hist_base, passSystToFakes=passSystToFakes
+        )
+
+    add_theory_uncertainties = (
+        not stat_only and not args.noTheoryUnc and not is_insitu_ss
+    )
 
     # this appears within doStatOnly because technically these nuisances should be part of it
     if isPoiAsNoi:
@@ -2388,42 +2671,24 @@ def setup(
                 passToFakes=passSystToFakes,
                 norm=args.logNormalQuarkonia,
             )
+    for proc, norm in (
+        ("Wmunu", args.logNormalWmunu),
+        ("Wtaunu", args.logNormalWtaunu),
+    ):
+        if norm != 0 and datagroups.hasProcess(proc):
+            datagroups.addNormSystematic(
+                name=f"CMS_{proc}",
+                processes=[proc],
+                groups=[
+                    "CMS_background",
+                    *(["experiment", "expNoLumi", "expNoCalib"] if norm > 0 else []),
+                ],
+                passToFakes=passSystToFakes,
+                noi=norm < 0,
+                noConstraint=norm < 0,
+                norm=abs(norm),
+            )
     if wmass:
-        if args.logNormalWmunu != 0:
-            datagroups.addNormSystematic(
-                name="CMS_Wmunu",
-                processes=["Wmunu"],
-                groups=[
-                    f"CMS_background",
-                    *(
-                        ["experiment", "expNoLumi", "expNoCalib"]
-                        if args.logNormalWmunu > 0
-                        else []
-                    ),
-                ],
-                passToFakes=passSystToFakes,
-                noi=args.logNormalWmunu < 0,
-                noConstraint=args.logNormalWmunu < 0,
-                norm=abs(args.logNormalWmunu),
-            )
-        if args.logNormalWtaunu != 0:
-            datagroups.addNormSystematic(
-                name="CMS_Wtaunu",
-                processes=["Wtaunu"],
-                groups=[
-                    f"CMS_background",
-                    *(
-                        ["experiment", "expNoLumi", "expNoCalib"]
-                        if args.logNormalWmunu > 0
-                        else []
-                    ),
-                ],
-                passToFakes=passSystToFakes,
-                noi=args.logNormalWtaunu < 0,
-                noConstraint=args.logNormalWtaunu < 0,
-                norm=abs(args.logNormalWtaunu),
-            )
-
         if (
             args.logNormalFake > 0.0
             and datagroups.fakeName in datagroups.groups.keys()
@@ -2472,45 +2737,210 @@ def setup(
                     norm=args.logNormalFake,
                 )
 
-        if datagroups.hasProcess("Top"):
-            datagroups.addNormSystematic(
-                name="CMS_Top",
-                processes=["Top"],
-                groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
-                passToFakes=passSystToFakes,
-                norm=1.06,
-            )
-        if "Top" in groupsWithHist("nominal_topPtNNLO"):
-            # the top pt reweighting is applied in the histmaker, its size is taken as
-            # the uncertainty (mirrored), as recommended by the TOP PAG
+    # Shared cross-section normalizations for Top and Diboson across W and Z
+    # channels (correlated in a W+Z combination).
+    top_xsec_procs = [p for p in ("Top", "NonpromptTop") if datagroups.hasProcess(p)]
+    if top_xsec_procs:
+        datagroups.addNormSystematic(
+            name="CMS_Top",
+            processes=top_xsec_procs,
+            groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
+            passToFakes=passSystToFakes,
+            norm=1.06,
+        )
+    top_pt_procs = [
+        p
+        for p in ("Top", "NonpromptTop")
+        if p in groupsWithHist(common.hist_name(hist_base, syst="topPtNNLO"))
+    ]
+    if top_pt_procs:
+        # the top pt reweighting is applied in the histmaker, its size is taken as
+        # the uncertainty (mirrored), as recommended by the TOP PAG
+        datagroups.addSystematic(
+            "topPtNNLO",
+            processes=top_pt_procs,
+            mirror=True,
+            groups=[
+                "CMS_background",
+                "experiment",
+                "expNoLumi",
+                "expNoCalib",
+            ],
+            systAxes=[],
+            passToFakes=passSystToFakes,
+        )
+    # Physics-informed Top theory systematics (uncorrelated TT/ST for muR, muF, ISR;
+    # correlated between TT and ST for FSR and b-fragmentation)
+    top_theory_groups = ["CMS_background", "experiment", "expNoLumi", "expNoCalib"]
+    for syst_name, out_names in [
+        (
+            "topQcdScaleTT",
+            ["topMuRTTDown", "topMuRTTUp", "topMuFTTDown", "topMuFTTUp"],
+        ),
+        (
+            "topQcdScaleST",
+            ["topMuRSTDown", "topMuRSTUp", "topMuFSTDown", "topMuFSTUp"],
+        ),
+    ]:
+        procs_s = [
+            p
+            for p in ("Top", "NonpromptTop")
+            if p in groupsWithHist(common.hist_name(hist_base, syst=syst_name))
+        ]
+        if procs_s:
             datagroups.addSystematic(
-                "topPtNNLO",
-                processes=["Top"],
+                syst_name,
+                processes=procs_s,
+                groups=top_theory_groups,
+                outNames=out_names,
+                systAxes=["scaleVar", "downUpVar"],
+                passToFakes=passSystToFakes,
+            )
+    for syst_name in ("topPSISRTT", "topPSISRST", "topPSFSR"):
+        procs_s = [
+            p
+            for p in ("Top", "NonpromptTop")
+            if p in groupsWithHist(common.hist_name(hist_base, syst=syst_name))
+        ]
+        if procs_s:
+            datagroups.addSystematic(
+                syst_name,
+                processes=procs_s,
                 mirror=True,
-                groups=[
-                    "CMS_background",
-                    "experiment",
-                    "expNoLumi",
-                    "expNoCalib",
-                ],
+                groups=top_theory_groups,
                 systAxes=[],
                 passToFakes=passSystToFakes,
             )
-        if datagroups.hasProcess("Diboson"):
-            datagroups.addNormSystematic(
-                name="CMS_VV",
-                processes=["Diboson"],
-                groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
-                passToFakes=passSystToFakes,
-                norm=1.16,
-            )
-    elif "Other" in datagroups.groups:
+    top_bfrag_procs = [
+        p
+        for p in ("Top", "NonpromptTop")
+        if p in groupsWithHist(common.hist_name(hist_base, syst="topBFrag"))
+    ]
+    if top_bfrag_procs:
+        datagroups.addSystematic(
+            "topBFrag",
+            processes=top_bfrag_procs,
+            groups=top_theory_groups,
+            outNames=["topBFragDown", "topBFragUp"],
+            systAxes=["downUpVar"],
+            passToFakes=passSystToFakes,
+        )
+    if datagroups.hasProcess("Diboson"):
+        datagroups.addNormSystematic(
+            name="CMS_VV",
+            processes=["Diboson"],
+            groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
+            passToFakes=passSystToFakes,
+            norm=1.16,
+        )
+    if "Other" in datagroups.groups:
         datagroups.addNormSystematic(
             name="CMS_background",
             processes=["Other"],
             groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
             norm=1.15,
         )
+
+    # Per-channel background normalizations in the dimuon channels, uncorrelated
+    # between channels, on top of the shared CMS_Top / CMS_VV cross-section
+    # uncertainties above. Covers nonprompt muon modeling in W and Top (where
+    # one leg is a fake/heavy-flavor muon in the fail categories).
+    if datagroups.hasProcess("NonpromptTop"):
+        top_np_procs = ["NonpromptTop"]
+    elif args.insituMassFit or (
+        args.insituSSFile is not None and inputBaseName == "failID"
+    ):
+        top_np_procs = []
+    else:
+        top_np_procs = ["Top"]
+    per_channel_bkg = [
+        ("W", ["Wmunu", "Wtaunu"]),
+        ("Top", top_np_procs),
+        ("VV", ["Diboson"]),
+    ]
+    is_masked_channel = channel.endswith("_masked") or datagroups.xnorm
+    if not wmass and not is_masked_channel:
+        norms = None
+        is_explicit_per_channel_triples = False
+        if args.logNormalBkgPerChannel is not None and len(args.logNormalBkgPerChannel):
+            norms = list(args.logNormalBkgPerChannel)
+            ngrp = len(per_channel_bkg)
+            if len(norms) == 1:
+                norms = norms * ngrp
+            elif len(norms) > ngrp:
+                is_explicit_per_channel_triples = True
+                if len(norms) % ngrp:
+                    raise ValueError(
+                        "--logNormalBkgPerChannel takes 1, "
+                        f"{ngrp} (W, Top, VV) or a multiple of {ngrp} values "
+                        f"(one triple per channel), got {len(norms)}"
+                    )
+                # Both signs use the normalization for their OS category.
+                m = re.fullmatch(r"ch(\d+)", insitu_os_channel or channel)
+                if m is None:
+                    raise ValueError(
+                        "--logNormalBkgPerChannel with one triple per channel "
+                        f"needs channel names of the form 'chN', got '{channel}'"
+                    )
+                ich = int(m.group(1))
+                if (ich + 1) * ngrp > len(norms):
+                    raise ValueError(
+                        f"--logNormalBkgPerChannel has {len(norms) // ngrp} "
+                        f"triples but channel '{channel}' needs at least {ich + 1}"
+                    )
+                norms = norms[ich * ngrp : (ich + 1) * ngrp]
+            elif len(norms) != ngrp:
+                raise ValueError(
+                    "--logNormalBkgPerChannel takes 1 or "
+                    f"{ngrp} values (W, Top, VV), got {len(norms)}"
+                )
+        elif args.muonInsituEfficiency:
+            # Conservative +/-50% per-channel normalization on nonprompt MC
+            # backgrounds (W in all dimuon channels, Top in the fail categories;
+            # Diboson is covered by the shared 16% CMS_VV uncertainty).
+            if inputBaseName in ("failIso", "failHLT", "failID"):
+                norms = [1.50, 1.50, 1.0]
+            else:
+                norms = [1.50, 1.0, 1.0]
+
+        if norms is not None:
+            # Name by selection category (nominal/failIso/failHLT/failID) so OS
+            # and SS channels of the same category share W/Top normalization
+            # nuisances; keep channel index when explicit per-channel triples
+            # were passed or inputBaseName is not one of the standard categories.
+            cat_tag = (
+                inputBaseName
+                if (
+                    not is_explicit_per_channel_triples
+                    and inputBaseName in ("nominal", "failIso", "failHLT", "failID")
+                )
+                else (insitu_os_channel or channel)
+            )
+            for (syst_name, procs), norm in zip(per_channel_bkg, norms):
+                present = [p for p in procs if datagroups.hasProcess(p)]
+                if not present or norm == 0 or abs(norm) == 1.0:
+                    continue
+                datagroups.addNormSystematic(
+                    name=f"CMS_{syst_name}_{cat_tag}",
+                    processes=present,
+                    groups=[
+                        "CMS_background",
+                        "CMS_background_perChannel",
+                        "experiment",
+                        "expNoLumi",
+                        "expNoCalib",
+                    ],
+                    passToFakes=passSystToFakes,
+                    noi=norm < 0,
+                    noConstraint=norm < 0,
+                    norm=abs(norm),
+                )
+        elif not args.logNormalWmunu and not args.logNormalWtaunu:
+            if any(datagroups.hasProcess(w) for w in ("Wmunu", "Wtaunu")):
+                logger.warning(
+                    "W is a background in this channel and has no normalization "
+                    "uncertainty; pass --logNormalBkgPerChannel or --logNormalWmunu / --logNormalWtaunu"
+                )
 
     if (
         (datagroups.fakeName != "QCD" and args.qcdProcessName != "QCD")
@@ -2833,6 +3263,15 @@ def setup(
             ]
             effTypesUt = [x for x in effStatTypes if x not in effTypesNoUt]
             effSystTypes = [*effTypesNoIso, "iso"]
+            if args.muonInsituEfficiency:
+                # ID/HLT/Iso are determined in-situ; only the reco/tracking
+                # external efficiency uncertainties are propagated here
+                effStatTypes = ["reco", "tracking"]
+                effSystTypes = ["reco", "tracking"]
+                effTypesUt = []
+                allEffTnP = [f"effStatTnP_sf_{eff}" for eff in effStatTypes] + [
+                    "effSystTnP"
+                ]
             effCommonGroups = [
                 "muon_eff_all",
                 "experiment",
@@ -2841,17 +3280,28 @@ def setup(
             ]
             for name in allEffTnP:
                 if "Syst" in name:
-                    axes = ["reco-tracking-idip-trigger-iso", "n_syst_variations"]
-                    axlabels = ["WPSYST", "_etaDecorr"]
-                    nameReplace = [
-                        ("WPSYST0", "reco"),
-                        ("WPSYST1", "tracking"),
-                        ("WPSYST2", "idip"),
-                        ("WPSYST3", "trigger"),
-                        ("WPSYST4", "iso"),
-                        ("effSystTnP", "effSyst"),
-                        ("etaDecorr0", "fullyCorr"),
-                    ]
+                    if args.muonInsituEfficiency:
+                        # reco/tracking-only effSyst working-point axis
+                        axes = ["reco-tracking", "n_syst_variations"]
+                        axlabels = ["WPSYST", "_etaDecorr"]
+                        nameReplace = [
+                            ("WPSYST0", "reco"),
+                            ("WPSYST1", "tracking"),
+                            ("effSystTnP", "effSyst"),
+                            ("etaDecorr0", "fullyCorr"),
+                        ]
+                    else:
+                        axes = ["reco-tracking-idip-trigger-iso", "n_syst_variations"]
+                        axlabels = ["WPSYST", "_etaDecorr"]
+                        nameReplace = [
+                            ("WPSYST0", "reco"),
+                            ("WPSYST1", "tracking"),
+                            ("WPSYST2", "idip"),
+                            ("WPSYST3", "trigger"),
+                            ("WPSYST4", "iso"),
+                            ("effSystTnP", "effSyst"),
+                            ("etaDecorr0", "fullyCorr"),
+                        ]
                     mirror = True
                     groupName = "muon_eff_syst"
                     scale = args.effSystScale
@@ -3436,6 +3886,26 @@ def setup(
             passToFakes=passSystToFakes,
         )
 
+    if is_insitu_ss:
+        return datagroups
+
+    # Muon calibration nuisance naming. Correlating the momentum scale and
+    # resolution across a combined W+Z fit would let one measurement constrain
+    # the other's calibration, which is not what the uncertainty means, so the
+    # names can be made per-analysis. This has to go on baseName, not name:
+    # baseName is what the individual nuisances are built from (Scale_correction_unc0
+    # and so on), while name is only the group label used for logging and for
+    # --excludeNuisances matching.
+    muoncal_tag = ""
+    if args.decorrelateMuonCalibration:
+        muoncal_tag = "dilepton_" if dilepton else "singlelepton_"
+        logger.info(
+            f"Muon calibration nuisances prefixed '{muoncal_tag}' for {channel}"
+        )
+
+    def muoncal(base):
+        return muoncal_tag + base
+
     ## decorrelated momentum scale and resolution, when requested
     if not dilepton and "ptscale" in args.decorrSystByVar and decorr_syst_var in fitvar:
         datagroups.addSystematic(
@@ -3443,7 +3913,7 @@ def setup(
             name="muonScaleSyst_responseWeightsDecorr",
             processes=["single_v_samples"],
             groups=["scaleCrctn", "muonCalibration", "experiment", "expNoLumi"],
-            baseName="Scale_correction_",
+            baseName=muoncal("Scale_correction_"),
             systAxes=["unc", f"{decorr_syst_var}_", "downUpVar"],
             passToFakes=passSystToFakes,
             scale=args.calibrationStatScaling,
@@ -3460,7 +3930,7 @@ def setup(
             name="muonScaleClosSyst_responseWeightsDecorr",
             processes=["single_v_samples"],
             groups=["scaleClosCrctn", "muonCalibration", "experiment", "expNoLumi"],
-            baseName="ScaleClos_correction_",
+            baseName=muoncal("ScaleClos_correction_"),
             systAxes=["unc", f"{decorr_syst_var}_", "downUpVar"],
             passToFakes=passSystToFakes,
             actionRequiresNomi=True,
@@ -3475,7 +3945,7 @@ def setup(
             "muonScaleSyst_responseWeights",
             processes=["single_v_samples"],
             groups=["scaleCrctn", "muonCalibration", "experiment", "expNoLumi"],
-            baseName="Scale_correction_",
+            baseName=muoncal("Scale_correction_"),
             systAxes=["unc", "downUpVar"],
             passToFakes=passSystToFakes,
             scale=args.calibrationStatScaling,
@@ -3484,7 +3954,7 @@ def setup(
             "muonScaleClosSyst_responseWeights",
             processes=["single_v_samples"],
             groups=["scaleClosCrctn", "muonCalibration", "experiment", "expNoLumi"],
-            baseName="ScaleClos_correction_",
+            baseName=muoncal("ScaleClos_correction_"),
             systAxes=["unc", "downUpVar"],
             passToFakes=passSystToFakes,
         )
@@ -3503,7 +3973,7 @@ def setup(
         "muonScaleClosASyst_responseWeights",
         processes=["single_v_samples"],
         groups=["scaleClosACrctn", "muonCalibration", "experiment", "expNoLumi"],
-        baseName="ScaleClosA_correction_",
+        baseName=muoncal("ScaleClosA_correction_"),
         systAxes=["unc", "downUpVar"],
         passToFakes=passSystToFakes,
         scale=scaleA,
@@ -3513,7 +3983,7 @@ def setup(
             "muonScaleClosMSyst_responseWeights",
             processes=["single_v_samples"],
             groups=["scaleClosMCrctn", "muonCalibration", "experiment", "expNoLumi"],
-            baseName="ScaleClosM_correction_",
+            baseName=muoncal("ScaleClosM_correction_"),
             systAxes=["unc", "downUpVar"],
             passToFakes=passSystToFakes,
             scale=scaleM,
@@ -3535,7 +4005,7 @@ def setup(
                     "experiment",
                     "expNoLumi",
                 ],
-                baseName="Resolution_correction_",
+                baseName=muoncal("Resolution_correction_"),
                 systAxes=["smearing_variation", f"{decorr_syst_var}_"],
                 passToFakes=passSystToFakes,
                 scale=args.resolutionStatScaling,
@@ -3557,7 +4027,7 @@ def setup(
                     "experiment",
                     "expNoLumi",
                 ],
-                baseName="Resolution_correction_",
+                baseName=muoncal("Resolution_correction_"),
                 systAxes=["smearing_variation"],
                 passToFakes=passSystToFakes,
                 scale=args.resolutionStatScaling,
@@ -3619,7 +4089,7 @@ def setup(
             name="muonScaleSyst_responseWeightsDecorr",
             processes=["single_v_samples"],
             groups=["scaleCrctn", "muonCalibration", "experiment", "expNoLumi"],
-            baseName="Scale_correction_",
+            baseName=muoncal("Scale_correction_"),
             systAxes=["unc", "run_", "downUpVar"],
             passToFakes=passSystToFakes,
             scale=args.calibrationStatScaling,
@@ -3633,7 +4103,7 @@ def setup(
             name="muonScaleClosSyst_responseWeightsDecorr",
             processes=["single_v_samples"],
             groups=["scaleClosCrctn", "muonCalibration", "experiment", "expNoLumi"],
-            baseName="ScaleClos_correction_",
+            baseName=muoncal("ScaleClos_correction_"),
             systAxes=["unc", "run_", "downUpVar"],
             passToFakes=passSystToFakes,
             actionRequiresNomi=True,
@@ -3653,7 +4123,7 @@ def setup(
                     "experiment",
                     "expNoLumi",
                 ],
-                baseName="Resolution_correction_",
+                baseName=muoncal("Resolution_correction_"),
                 systAxes=["smearing_variation", "run_"],
                 passToFakes=passSystToFakes,
                 scale=args.resolutionStatScaling,
@@ -3707,6 +4177,13 @@ if __name__ == "__main__":
     args = parser.parse_args(argv)
 
     logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
+    if args.insituMassFit:
+        if not args.muonInsituEfficiency:
+            parser.error("--insituMassFit requires --muonInsituEfficiency")
+        # Using mll in the fail channels must not change the shared Z mass
+        # nuisance relative to the nominal selection or to the SS configuration.
+        if args.massConstraintModeZ == "automatic":
+            args.massConstraintModeZ = "constrained"
 
     # Resolve here rather than in the parser: the sensible default depends on whether
     # the ABCD regions are fit axes, which is only known once --fitvar is parsed.
@@ -3800,7 +4277,17 @@ if __name__ == "__main__":
 
         writer.add_data_covariance(fitresult_cov)
 
+    if args.axlim:
+        all_fitvars = {v for fv in args.fitvar for v in fv.split("-")}
+        for axis, _, _ in _parse_axis_range_specs(args.axlim):
+            if axis not in all_fitvars:
+                raise ValueError(
+                    f"--axlim only accepts fit variables. Axis '{axis}' is not "
+                    f"one of {sorted(all_fitvars)}"
+                )
+
     dgs = {}  # keep datagroups for across channel definitions
+    os_fail_channels = {}
     outnames = []
     # loop over all files
     for i, ifile in enumerate(args.inputFile):
@@ -3961,6 +4448,118 @@ if __name__ == "__main__":
         )
 
         dgs[datagroups.mode] = datagroups
+        if args.muonInsituEfficiency and iBaseName in ("failIso", "failHLT", "failID"):
+            if args.insituMassFit:
+                _add_insitu_mass_fake(writer, datagroups, iBaseName, channel)
+            elif args.insituSSFile is not None:
+                os_fail_channels[iBaseName] = (channel, datagroups, iLumiScale)
+
+    if args.muonInsituEfficiency and args.insituSSFile is not None:
+        # Share process name "Fake" across all three fail categories (and W ch4)
+        # so the dense tensor keeps the minimum number of process slots; each
+        # InsituProbeModel uses Fake@<cat> to give unique parameter names.
+        insitu_fake_specs = [
+            (
+                "failIso",
+                "Fake",
+                "failIso",
+                args.insituFakeOSSS[0],
+                "pt,recoUT_quantile",
+                "1,2:2",
+            ),
+            (
+                "failHLT",
+                "Fake",
+                "failHLT",
+                args.insituFakeOSSS[1],
+                "pt,recoUT_quantile",
+                "3,4",
+            ),
+            ("failID", "Fake", "failID", args.insituFakeOSSS[2], "pt", "1"),
+        ]
+        param_model_hints = []
+        for (
+            cat,
+            fake_name,
+            fake_tag,
+            r_nom,
+            shape_axes,
+            order_spec,
+        ) in insitu_fake_specs:
+            if cat not in os_fail_channels:
+                continue
+            os_ch, os_dg, ss_lumi_scale = os_fail_channels[cat]
+            ss_ch = f"ss_{cat}"
+            ss_dg = setup(
+                writer,
+                args,
+                args.insituSSFile,
+                cat,
+                ss_lumi_scale,
+                os_dg.fit_axes,
+                stat_only=args.doStatOnly,
+                channel=ss_ch,
+                insitu_os_channel=os_ch,
+            )
+            ss_dg.logMCStatFoldSummary()
+
+            ax_ss = writer.channels[ss_ch]["axes"]
+            ax_os = writer.channels[os_ch]["axes"]
+            vol_ss = _insitu_phase_space_volume(ax_ss)
+            vol_os = _insitu_phase_space_volume(ax_os) * float(r_nom)
+
+            ss_hist = ss_dg.nominalName
+            ss_data_sum = float(
+                ss_dg.groups[ss_dg.dataName].hists[ss_hist].values().sum()
+            )
+            ss_mc_sum = sum(
+                float(ss_dg.groups[p].hists[ss_hist].values().sum())
+                for p in ss_dg.predictedProcesses()
+            )
+            mean_dens = max(ss_data_sum - ss_mc_sum, 20.0) / vol_ss.sum()
+
+            h_fake_ss = hist.Hist(*ax_ss, storage=hist.storage.Weight())
+            h_fake_ss.values()[...] = vol_ss * mean_dens
+            h_fake_ss.variances()[...] = 0.0
+            h_fake_os = hist.Hist(*ax_os, storage=hist.storage.Weight())
+            h_fake_os.values()[...] = vol_os * mean_dens
+            h_fake_os.variances()[...] = 0.0
+
+            writer.add_process(h_fake_ss, fake_name, ss_ch, signal=False)
+            writer.add_process(h_fake_os, fake_name, os_ch, signal=False)
+            writer.add_norm_systematic(
+                f"CMS_Fake_OSSS_{cat}",
+                fake_name,
+                os_ch,
+                args.insituFakeOSSSUnc,
+                constrained=True,
+                groups=[
+                    "CMS_background",
+                    "Fake",
+                    "experiment",
+                    "expNoLumi",
+                    "expNoCalib",
+                ],
+            )
+            logger.info(
+                f"Added analytic nonprompt '{fake_name}' on ({ss_ch}, {os_ch}): "
+                f"SS Data={ss_data_sum:.0f}, SS MC={ss_mc_sum:.1f}, "
+                f"init SS={h_fake_ss.values().sum():.1f}, OS={h_fake_os.values().sum():.1f} "
+                f"(R_OS/SS={r_nom:.2f}, unc={args.insituFakeOSSSUnc:.2f})"
+            )
+            if "recoUT" in os_dg.fit_axes:
+                shape_axes = shape_axes.replace("recoUT_quantile", "recoUT")
+            grouping = ("eta:abs:0:1.2:2.4 " * 5 if cat == "failHLT" else "") + "none"
+            param_model_hints.append(
+                "--paramModel wremnants.postprocessing.insitu_axes.InsituProbeModel "
+                f"{ss_ch},{os_ch} {fake_name}@{fake_tag} "
+                f"{shape_axes} eta {order_spec} {grouping}"
+            )
+        if param_model_hints:
+            logger.info(
+                "Suggested rabbit_fit.py paramModel flags for analytic fail fakes:\n  "
+                + " \\\n  ".join(param_model_hints)
+            )
 
     if len(outnames) == 1:
         outfolder, outfile = outnames[0]
@@ -3979,6 +4578,34 @@ if __name__ == "__main__":
         outfile = "Combination"
     logger.info(f"Writing output to {outfile}")
 
+    if args.muonInsituEfficiency and args.insituEffMCFile is not None:
+        # Grid for rabbit's InSituEfficiencyBound penalty. The coefficients are
+        # unconstrained, so nothing in the likelihood stops the implied data
+        # efficiency eMC*(1+P) from passing 1, where the fail probability turns
+        # negative; the penalty needs the same eMC the histmaker used and the
+        # basis evaluated on it.
+        # theta_central of the histograms being fitted: the bound has to be
+        # imposed on the TOTAL scale factor, 1 + P(theta_central) + delta*P(n),
+        # and on any iteration after the first that offset is not zero.
+        theta_central = (
+            muon_efficiencies_insitu.load_insitu_central(args.insituSFFile)
+            if getattr(args, "insituSFFile", None)
+            else None
+        )
+        aux = muon_efficiencies_insitu.merge_insitu_bound_aux(
+            [
+                muon_efficiencies_insitu.build_insitu_bound_aux(
+                    muon_efficiencies_insitu.make_muon_insitu_effMC_helper(f),
+                    theta_central=theta_central,
+                )
+                for f in args.insituEffMCFile
+            ]
+        )
+        logger.info(
+            f"Store in-situ efficiency bound as auxiliary data "
+            f"'{muon_efficiencies_insitu.INSITU_BOUND_AUX_NAME}'"
+        )
+        writer.add_auxiliary(muon_efficiencies_insitu.INSITU_BOUND_AUX_NAME, aux)
     # Embed the response matrix R and its gen total N_gen in the datacard
     # (auxiliary group), for a parameter model that folds a gen-level prediction.
     # Only inputs carrying both histograms are considered.

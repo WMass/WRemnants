@@ -4,8 +4,12 @@
 #include "csVariables.hpp"
 #include "utils.hpp"
 #include <ROOT/RVec.hxx>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <eigen3/Eigen/Dense>
 #include <eigen3/unsupported/Eigen/CXX11/Tensor>
+#include <vector>
 
 namespace wrem {
 
@@ -201,6 +205,150 @@ scale_tensor_t makeScaleTensor(const Vec_f &scale_weights, double thres) {
   res(2, 2) =
       std::clamp<double>(scale_weights[8], -thres, thres); // mur=2.0 muf=2.0;
 
+  return res;
+}
+
+using ps_tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<2>>;
+
+ps_tensor_t makePSWeightTensor(const Vec_f &ps_weights, double thres) {
+  // nanoaod doc lines: [0] is ISR=2 FSR=1; [1] is ISR=1 FSR=2; [2] is ISR=0.5
+  // FSR=1; [3] is ISR=1 FSR=0.5, with the factor applied to the renormalisation
+  // scale of the shower. In the custom NanoAOD [0] and [1] are copies of [2]
+  // and [3], so only the muR x 0.5 (more radiation) variations are available.
+  // Weights are 1 for samples without the four PS weights; clip large weights
+  ps_tensor_t res;
+  res.setConstant(1.);
+  if (ps_weights.size() == 4) {
+    res(0) = std::clamp<double>(ps_weights[2], -thres, thres); // ISR muR x 0.5
+    res(1) = std::clamp<double>(ps_weights[3], -thres, thres); // FSR muR x 0.5
+  }
+  return res;
+}
+
+using top_scale_2x2_t = Eigen::TensorFixedSize<double, Eigen::Sizes<2, 2>>;
+
+top_scale_2x2_t makeTopMuRMuFTensor(const Vec_f &scale_weights, double thres,
+                                    double non_nom_scale = 1.0) {
+  // Axis 0: [0]=muR, [1]=muF. Axis 1: [0]=down (0.5), [1]=up (2.0).
+  // NanoAODv9 LHEScaleWeight indices: [1]=(0.5,1), [7]=(2,1), [3]=(1,0.5),
+  // [5]=(1,2). non_nom_scale=2.0 fixes the UL16 amcatnlo ST_s-channel
+  // factor-of-2 bug on non-nominal weights.
+  top_scale_2x2_t res;
+  res.setConstant(1.0);
+  if (scale_weights.size() == 9) {
+    const double nom =
+        (scale_weights[4] != 0.f) ? double(scale_weights[4]) : 1.0;
+    const double s = non_nom_scale / nom;
+    res(0, 0) =
+        std::clamp<double>(scale_weights[1] * s, -thres, thres); // muR=0.5
+    res(0, 1) =
+        std::clamp<double>(scale_weights[7] * s, -thres, thres); // muR=2.0
+    res(1, 0) =
+        std::clamp<double>(scale_weights[3] * s, -thres, thres); // muF=0.5
+    res(1, 1) =
+        std::clamp<double>(scale_weights[5] * s, -thres, thres); // muF=2.0
+  }
+  return res;
+}
+
+using top_bfrag_t = Eigen::TensorFixedSize<double, Eigen::Sizes<2>>;
+
+template <typename FlavourVec>
+top_bfrag_t
+makeTopBFragTensor(const Vec_i &gp_pdgId, const Vec_i &gp_motherIdx,
+                   const Vec_f &gp_pt, const Vec_f &gp_eta, const Vec_f &gp_phi,
+                   const Vec_f &gj_pt, const Vec_f &gj_eta, const Vec_f &gj_phi,
+                   const FlavourVec &gj_hadronFlavour, double delta = 0.5,
+                   double norm_dn = 1.163, double norm_up = 0.881) {
+  // Bowler-Lund r_b b-fragmentation variation evaluated per weakly-decaying
+  // B-hadron matched (dR < 0.4) to a b-GenJet (hadronFlavour == 5) with
+  // B-descendant neutrinos added back to pT(b-jet). Returns [down (softer), up
+  // (harder)].
+  top_bfrag_t res;
+  res(0) = 1.0;
+  res(1) = 1.0;
+
+  const int n_gp = static_cast<int>(gp_pdgId.size());
+  const int n_gj = static_cast<int>(gj_pt.size());
+  if (n_gp == 0 || n_gj == 0)
+    return res;
+
+  auto is_bhad = [](int pid) {
+    const int a = std::abs(pid);
+    return (a >= 500 && a < 600) || (a >= 5000 && a < 6000);
+  };
+  auto delta_phi = [](double p1, double p2) {
+    double dp = std::remainder(p1 - p2, 2.0 * M_PI);
+    return dp;
+  };
+
+  std::vector<uint8_t> has_b_daughter(n_gp, 0);
+  for (int i = 0; i < n_gp; ++i) {
+    if (!is_bhad(gp_pdgId[i]))
+      continue;
+    const int mo = gp_motherIdx[i];
+    if (mo >= 0 && mo < n_gp && is_bhad(gp_pdgId[mo])) {
+      has_b_daughter[mo] = 1;
+    }
+  }
+
+  double w_dn_tot = 1.0;
+  double w_up_tot = 1.0;
+  for (int i = 0; i < n_gp; ++i) {
+    if (!is_bhad(gp_pdgId[i]) || has_b_daughter[i])
+      continue;
+    if (gp_pt[i] < 5.f || std::abs(gp_eta[i]) > 2.5f)
+      continue;
+
+    int best_j = -1;
+    double best_dr2 = 0.16; // dR < 0.4
+    for (int j = 0; j < n_gj; ++j) {
+      if (static_cast<int>(gj_hadronFlavour[j]) != 5 || gj_pt[j] < 10.f)
+        continue;
+      const double de = double(gp_eta[i]) - double(gj_eta[j]);
+      const double dp = delta_phi(double(gp_phi[i]), double(gj_phi[j]));
+      const double dr2 = de * de + dp * dp;
+      if (dr2 < best_dr2) {
+        best_dr2 = dr2;
+        best_j = j;
+      }
+    }
+    if (best_j < 0)
+      continue;
+
+    double px_j = double(gj_pt[best_j]) * std::cos(double(gj_phi[best_j]));
+    double py_j = double(gj_pt[best_j]) * std::sin(double(gj_phi[best_j]));
+    for (int k = 0; k < n_gp; ++k) {
+      const int ak = std::abs(gp_pdgId[k]);
+      if (ak != 12 && ak != 14 && ak != 16)
+        continue;
+      const double de = double(gp_eta[k]) - double(gj_eta[best_j]);
+      const double dp = delta_phi(double(gp_phi[k]), double(gj_phi[best_j]));
+      if (de * de + dp * dp >= 0.16)
+        continue;
+      int cur = gp_motherIdx[k];
+      for (int hop = 0; hop < 8 && cur >= 0 && cur < n_gp; ++hop) {
+        if (cur == i) {
+          px_j += double(gp_pt[k]) * std::cos(double(gp_phi[k]));
+          py_j += double(gp_pt[k]) * std::sin(double(gp_phi[k]));
+          break;
+        }
+        cur = gp_motherIdx[cur];
+      }
+    }
+    const double pt_j_nu = std::hypot(px_j, py_j);
+    if (pt_j_nu <= 1.0)
+      continue;
+
+    const double xb = std::clamp(double(gp_pt[i]) / pt_j_nu, 0.05, 1.0);
+    const double w_dn = std::clamp(std::pow(xb, -delta) / norm_dn, 0.25, 4.0);
+    const double w_up = std::clamp(std::pow(xb, +delta) / norm_up, 0.25, 4.0);
+    w_dn_tot *= w_dn;
+    w_up_tot *= w_up;
+  }
+
+  res(0) = std::clamp(w_dn_tot, 0.1, 10.0);
+  res(1) = std::clamp(w_up_tot, 0.1, 10.0);
   return res;
 }
 

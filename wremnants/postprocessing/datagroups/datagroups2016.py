@@ -21,10 +21,11 @@ merged_groups = {
     },
     "W": {
         "Wmunu": ["Wplusmunu", "Wminusmunu", "Wmunu"],
-        "Wtaunu": ["Wplustaunu", "Wminustaunu"],
+        "Wtaunu": ["Wplustaunu", "Wminustaunu", "Wtaunu"],
     },
     "TopVV": {
         "Top": ["Top", "SingleT", "TT"],
+        "NonpromptTop": ["NonpromptTop"],
         "Diboson": ["Diboson", "WW", "WZ", "ZZ"],
     },
     # gamma q -> V q' and gamma gamma -> l l, with separate normalization uncertainties
@@ -112,29 +113,42 @@ def make_datagroups_2016(
             label=f"pdf{pseudodata_pdfset.upper()}",
             color="dimgray",
         )
+    add_merged_group(dg, "W", split=split("W"))
+    add_merged_group(dg, "TopVV", split=split("TopVV"))
     if dg.mode in ["vgen", "w_mass"]:
-        add_merged_group(dg, "W", split=split("W"))
-        add_merged_group(dg, "TopVV", split=split("TopVV"))
         dg.addGroup(
             "QCD",
             members=dg.get_members_from_results(startswith=["QCD"]),
         )
     else:
-        dg.addGroup(
-            "Other",
-            members=dg.get_members_from_results(
-                not_startswith=[
-                    "Zmumu",
-                    "Ztautau",
-                    "QCD",
-                    "GG",
-                    "QG",
-                    "Upsilon",
-                    "JPsi",
-                    "Psi2S",
-                ]
-            ),
+        other_members = dg.get_members_from_results(
+            not_startswith=[
+                "Zmumu",
+                "Ztautau",
+                "QCD",
+                "GG",
+                "QG",
+                "Upsilon",
+                "JPsi",
+                "Psi2S",
+                "Wplusmunu",
+                "Wminusmunu",
+                "Wmunu",
+                "Wplustaunu",
+                "Wminustaunu",
+                "Wtaunu",
+                "Top",
+                "NonpromptTop",
+                "SingleT",
+                "TT",
+                "Diboson",
+                "WW",
+                "WZ",
+                "ZZ",
+            ]
         )
+        if len(other_members):
+            dg.addGroup("Other", members=other_members)
 
     dg.filterGroups(filterGroups)
     dg.excludeGroups(excludeGroups)
