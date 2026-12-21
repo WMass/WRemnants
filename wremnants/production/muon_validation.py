@@ -326,14 +326,22 @@ def make_hists_for_manual_scale_shifts(df, axes, cols, cols_gen_smeared, results
 def muon_scale_variation_from_manual_shift(
     resultdict,
     procs=["Wplusmunu_2016PostVFP", "Wminusmunu_2016PostVFP", "Zmumu_2016PostVFP"],
+    base_name="nominal",
 ):
+    output_name = (
+        "muonScaleSyst_manualShift"
+        if base_name == "nominal"
+        else f"{base_name}_muonScaleSyst_manualShift"
+    )
     for proc in procs:
+        if proc not in resultdict:
+            continue
         proc_hists = resultdict[proc]["output"]
         manual_shift_hists = [
-            proc_hists["nominal_muonScaleVariationDnTenthmil"].get(),
-            proc_hists["nominal_muonScaleVariationUpTenthmil"].get(),
+            proc_hists[f"{base_name}_muonScaleVariationDnTenthmil"].get(),
+            proc_hists[f"{base_name}_muonScaleVariationUpTenthmil"].get(),
         ]
-        proc_hists["muonScaleSyst_manualShift"] = wums.ioutils.H5PickleProxy(
+        proc_hists[output_name] = wums.ioutils.H5PickleProxy(
             hh.combineUpDownVarHists(*manual_shift_hists)
         )
 

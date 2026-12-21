@@ -9,6 +9,7 @@
 
 #include "defines.hpp"
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -91,6 +92,41 @@ double deltaR2(float eta1, float phi1, float eta2, float phi2) {
   double deta = eta1 - eta2;
   double dphi = deltaPhi(phi1, phi2);
   return deta * deta + dphi * dphi;
+}
+
+double lowMassDimuonPairMass(double tagPt, double tagEta, double tagPhi,
+                             double companionPt, double companionEta,
+                             double companionPhi, double companionMass) {
+  const ROOT::Math::PtEtaPhiMVector tag(tagPt, tagEta, tagPhi, muon_mass);
+  const ROOT::Math::PtEtaPhiMVector companion(companionPt, companionEta,
+                                             companionPhi, companionMass);
+  return (tag + companion).M();
+}
+
+template <typename Charge, typename Id>
+std::pair<double, int>
+lowMassDimuonPair(double tagPt, double tagEta, double tagPhi, int tagCharge,
+                  double tagDz, std::size_t tagIdx, const Vec_f &pt,
+                  const Vec_f &eta, const Vec_f &phi, const Vec_f &mass,
+                  const RVec<Charge> &charge, const RVec<Id> &looseId,
+                  const Vec_f &dz) {
+  std::pair<double, int> best{-1., -1};
+  if (std::abs(tagCharge) != 1 || !std::isfinite(tagPhi))
+    return best;
+  for (std::size_t i = 0; i < pt.size(); ++i) {
+    // The refitted tag charge can differ from its KF charge.
+    if (i == tagIdx || !looseId[i] || charge[i] + tagCharge != 0)
+      continue;
+    if (!(pt[i] > 3. && std::abs(eta[i]) < 2.4 &&
+          std::abs(dz[i] - tagDz) < 0.2 && std::isfinite(phi[i]) &&
+          deltaR2(tagEta, tagPhi, eta[i], phi[i]) < 1.))
+      continue;
+    const double mll = lowMassDimuonPairMass(tagPt, tagEta, tagPhi, pt[i],
+                                             eta[i], phi[i], mass[i]);
+    if (mll >= 0. && mll < 12. && (best.second < 0 || mll < best.first))
+      best = {mll, static_cast<int>(i)};
+  }
+  return best;
 }
 
 RVec<double> vectDeltaR2(RVec<float> eta1, RVec<float> phi1, RVec<float> eta2,

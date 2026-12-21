@@ -1301,7 +1301,7 @@ def add_muonscale_smeared_hist(
     cols,
     base_name="nominal",
     muon_eta="goodMuons_eta0",
-    *kwargs,
+    **kwargs,
 ):
     # add_muonscale_hist has to be called first such that "muonScaleDummy{netabins}Bins{muon_eta}" is defined
     # nweights = 21 if isW else 23
