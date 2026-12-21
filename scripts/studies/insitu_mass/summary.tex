@@ -1,0 +1,102 @@
+% Short note for the December 21, 2026 analysis snapshot.
+% Compile from MASS_BASE with pdflatex after producing the diagnostics.
+\documentclass[11pt,letterpaper]{article}
+\usepackage[margin=0.71in,top=0.54in,bottom=0.51in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[scaled=.94]{helvet}
+\usepackage{microtype,graphicx,booktabs,amsmath,xcolor,tabularx}
+\usepackage[colorlinks=true,urlcolor=link]{hyperref}
+\renewcommand{\familydefault}{\sfdefault}
+\definecolor{ink}{HTML}{132E43}
+\definecolor{dim}{HTML}{405C70}
+\definecolor{link}{HTML}{095E8B}
+\definecolor{accent}{HTML}{006C70}
+\definecolor{pale}{HTML}{EAF5F4}
+\definecolor{rule}{HTML}{A6BDC8}
+\hypersetup{pdftitle={Nonprompt dimuons in the Z efficiency fit},pdfsubject={WRemnants analysis study, 2016 postVFP}}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+\setlength{\tabcolsep}{5pt}
+\edef\web{https://submit.mit.edu/\string~david_w/CMS/WMass/261221_insitu_mass/}
+\newcommand{\head}[1]{%
+{\small\bfseries\color{accent} CMS \, / \, WORK IN PROGRESS\hfill
+  \normalfont\sffamily\small\color{dim} W+Z in-situ efficiency \quad 2016 postVFP \quad
+  \(16.81\,\mathrm{fb}^{-1}\) at 13 TeV}\par
+\vspace{5pt}{\color{rule}\hrule}\vspace{12pt}
+{\fontsize{21}{24}\selectfont\bfseries #1\par}\vspace{9pt}}
+\newcommand{\sub}[1]{\par\vspace{10pt}{\large\bfseries\color{accent}#1\par}\vspace{4pt}}
+\newcommand{\note}[1]{{\small\color{dim}#1\par}}
+\newcommand{\takeaway}[1]{\begingroup\setlength{\fboxsep}{8pt}%
+  \colorbox{pale}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{#1}}\endgroup\par}
+\newcommand{\diagram}[2]{\par\vspace{5pt}\centerline{\includegraphics[width=#2\linewidth]{diagnostics/#1.pdf}}\par\vspace{5pt}}
+\newcommand{\foot}[1]{\vfill{\color{rule}\hrule}\vspace{5pt}
+  {\small\color{dim} 21 December 2026\quad\href{\web report.html}{Full report and numerical checks}
+  \hfill WRemnants \quad #1\,/\,2}\par}
+\begin{document}
+\color{ink}\raggedright
+\head{Nonprompt dimuons in the Z efficiency fit}
+\takeaway{\textbf{Keep the same-sign (SS) prediction as the baseline.}
+The opposite-sign (OS) mass fit provides a useful cross-check if the peak is
+one wide bin. Its sensitivity to prompt tails and the nonprompt shape still
+limits its use in the simultaneous W+Z measurement.}
+
+\sub{How many nonprompt events are in the OS sample?}
+Fit prompt MC plus a continuum for any nonprompt or unmatched leg, including top.
+The Z rate floats. No SS data enter the OS fits. Over 60--120 GeV, keep ten 2.5 GeV
+tail bins and one central bin at 70--105 GeV. The central bin was chosen after
+inspecting the OS spectra.
+\par\vspace{5pt}
+{\renewcommand{\arraystretch}{1.18}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+\textbf{Probe failure}&\textbf{Direct SS transfer}&\textbf{OS mass fit [range]}&\textbf{OS sum in four \(p_\mathrm{T}\) ranges}\\
+\midrule
+Isolation & \(386 \pm 30\) & \(275\ [37,522]\) & One yield at zero\\
+Trigger & \(23\,626\pm299\) & \(21\,055\ [18\,985,23\,311]\) & \(23\,897\pm2\,109\)\\
+ID and impact parameter & \(5\,439\pm89\) & \(5\,766\ [5\,133,6\,473]\) & \(5\,688\pm723\)\\
+\bottomrule
+\end{tabular*}}\par\vspace{4pt}
+\note{SS errors are statistical at fixed OS/SS ratios (1.98, 2.43, 1.44). Brackets give \(2\Delta\mathrm{NLL}=1\)
+profile ranges. OS sums use the fit covariance. The OS fits reuse the same events. Model uncertainty is omitted.}
+\sub{Agreement in the total can hide a difference in shape}
+\diagram{by_pt}{.75}
+\note{The band scales the transfer by \(\times1.25\) or \(\div1.25\), correlated across \(p_\mathrm{T}\) within each category.
+Nonprompt top transfers in ID and is simulated separately in trigger and isolation.}
+\vspace{7pt}
+For ID failures at \(26\)--\(32\) GeV, the log-quadratic fit gives 1,597 events versus
+2,280 from SS. At \(38\)--\(45\) GeV the comparison reverses, with 1,812 versus 896.
+For trigger failures, widening the central bin to \(70\)--\(110\) GeV lowers
+the four-range estimate by about 3,140 events.
+\sub{Where the mass shape helps}
+At the W+Z starting background, normalizing Z over the full window leaves
+a \(6\,563\pm454\) event deficit at 75--84 GeV in trigger. Merging hides this discrepancy.
+A 1\% shift of the prompt tails still moves the estimate by about 3,000 events.\par\vspace{4pt}
+\note{An exploratory split with probe relative isolation \(\geq 0.30\) and no associated probe photon
+retains 83\% of SS trigger and 79\% of SS ID events. Here 18 resolved mass bins work better.
+The \href{\web report.html\#enriched}{subset study} tests bias and the remaining SS transfer.}
+\foot{1}
+\newpage
+\head{Which shapes and mass bins work?}
+Each Poisson mean adds prompt MC \(P_i\) to the continuum integrated over the physical bin edges.
+\[
+  \mu_i=P_i+B\,\frac{\int_{l_i}^{h_i} f(m)\,dm}{\int_{60}^{120} f(m)\,dm},
+  \qquad f(m)=\exp(a x+b x^2+c x^3),\qquad x=\frac{m-90\ \mathrm{GeV}}{30\ \mathrm{GeV}} .
+\]
+\note{For the pooled OS fits, use \(b=c=0\) for isolation and \(c=0\) for trigger and ID. Empty Poisson bins are valid.}
+\sub{Can the two SS tails predict the middle?}
+\diagram{ss_density}{.85}
+The curves use the full range. With 80--100 GeV withheld, the exponential predicts
+4,258 trigger and 1,122 ID events including prompt MC. Data show 5,151 and 1,416.
+A cubic in the exponent gives 5,199 and 1,299. Isolation has only 225 SS events in total.
+\sub{Keep the tails resolved when using quantiles}
+\diagram{stability}{.65}
+\note{For a log-cubic continuum, nine quantiles hit a shape limit in 51\% of trigger and 63\% of ID trials.
+With three quantiles in each 20 GeV interval, neither category hit a limit. Isolation did so in 70\% of trials.}
+\vspace{7pt}
+\takeaway{\textbf{Check model bias before using mass in W+Z.} With a simulated mixture,
+the trigger interval covers the injected yield in only 54\% of trials. Replace the original counts
+with disjoint mass bins or condition on those counts to avoid using the same events twice.}
+\foot{2}
+\end{document}

@@ -1,0 +1,688 @@
+#!/usr/bin/env python3
+"""Compare two charge-integrated (1q) SS failHLT analytic nonprompt models on real CMS Data:
+  - --mode old1q:   Old configuration (Top + W + Z + VV in MC; analytic FakeQCD), charge-integrated SS
+  - --mode keeptop: In-between configuration (prompt-only Z/VV/Top_prompt + nonprompt Top_nonprompt in MC;
+                    all other nonprompt W_np + Z_np + QCD absorbed into analytic FakeNonTop), charge-integrated SS
+
+Both use exact prompt-gated iter2_promptSplit MC histograms (16.8091 /fb) for a 100% apples-to-apples comparison,
+and test both Barlow-Beeston lite + gamma and full + normal-multiplicative.
+"""
+
+import argparse
+import os
+import pickle
+import sys
+import tempfile
+import time
+
+import h5py
+import hist
+import numpy as np
+from scipy import stats
+from scipy.optimize import minimize
+
+from rabbit import fitter, inputdata, tensorwriter
+from rabbit.param_models.helpers import load_model
+from wums import ioutils
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from data_failhlt_exppoly_prototype import (
+    CACHE_PATH,
+    PT_COARSE_EDGES,
+    PT_FINE_EDGES,
+    R_OS_SS_NOM,
+)
+from data_failhlt_exppoly_prototype import load_inputs as load_proto_inputs
+from data_failhlt_exppoly_prototype import rebin_4d
+from failhlt_exppoly2d_study import make_data_options, phase_space_volume
+
+SCRATCH = (
+    "/home/submit/david_w/.gemini/antigravity-cli/brain/"
+    "4df9df7c-7230-4b02-99ac-d01251da7113/scratch"
+)
+PROMPT_DIR = "/ceph/submit/data/user/d/david_w/WMassAnalysis/histmaker_results/261212_inSitu_promptSplit"
+QCD_UNW_PKL = (
+    "/ceph/submit/data/user/d/david_w/WMassAnalysis/histmaker_results/"
+    "261211_unweighted_qcd_closure/unweighted_qcd_hists.pkl"
+)
+LUMI_FB = 16.809100
+PT_MAP_17_TO_9 = [0, 0, 1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 6, 7, 8]
+
+GROUPS = {
+    "Z": [
+        "Zmumu_2016PostVFP",
+        "Zmumu10to50_2016PostVFP",
+        "Zmumu2to10_2016PostVFP",
+        "Zmumu0p2to2_2016PostVFP",
+        "Ztautau_2016PostVFP",
+        "Ztautau10to50_2016PostVFP",
+    ],
+    "Top": ["Top"],
+    "W": ["Wmunu", "Wtaunu"],
+    "Diboson": ["Diboson"],
+    "PhotonInduced": [
+        "GGToLL_2016PostVFP",
+        "GGToMuMuMass5to50_2016PostVFP",
+        "QGToDYQTo2Mu_2016PostVFP",
+        "QGToWQToMuNu_2016PostVFP",
+    ],
+}
+
+
+def load_all_inputs():
+    f_os = h5py.File(
+        f"{PROMPT_DIR}/mz_dilepton_scetlib_dyturbo_CT18Z_N3p0LL_N2LO_Corr_maxFiles_m1_iter2_promptSplit_OS.hdf5",
+        "r",
+    )
+    f_ssp = h5py.File(
+        f"{PROMPT_DIR}/mz_dilepton_scetlib_dyturbo_CT18Z_N3p0LL_N2LO_Corr_maxFiles_m1_iter2_promptSplit_SSplus.hdf5",
+        "r",
+    )
+    f_ssm = h5py.File(
+        f"{PROMPT_DIR}/mz_dilepton_scetlib_dyturbo_CT18Z_N3p0LL_N2LO_Corr_maxFiles_m1_iter2_promptSplit_SSminus.hdf5",
+        "r",
+    )
+
+    def _sum(hf, ks, hname):
+        tot = None
+        for k in ks:
+            if k not in hf:
+                continue
+            d = ioutils.pickle_load_h5py(hf[k])
+            if hname not in d["output"]:
+                continue
+            h = d["output"][hname].get()
+            tot = h if tot is None else (tot + h)
+        return np.maximum(tot.values() * LUMI_FB, 0.0), np.maximum(
+            tot.variances() * (LUMI_FB**2), 0.0
+        )
+
+    os_all, ss_all, os_prm, ss_prm, os_np, ss_np = {}, {}, {}, {}, {}, {}
+    for g, ks in GROUPS.items():
+        os_all[g] = _sum(f_os, ks, "failHLT")
+        vp, wp = _sum(f_ssp, ks, "failHLT")
+        vm, wm = _sum(f_ssm, ks, "failHLT")
+        ss_all[g] = (vp + vm, wp + wm)
+
+        os_prm[g] = _sum(f_os, ks, "failHLT_prompt")
+        vp, wp = _sum(f_ssp, ks, "failHLT_prompt")
+        vm, wm = _sum(f_ssm, ks, "failHLT_prompt")
+        ss_prm[g] = (vp + vm, wp + wm)
+
+        os_np[g] = _sum(f_os, ks, "failHLT_nonprompt")
+        vp, wp = _sum(f_ssp, ks, "failHLT_nonprompt")
+        vm, wm = _sum(f_ssm, ks, "failHLT_nonprompt")
+        ss_np[g] = (vp + vm, wp + wm)
+
+    f_os.close()
+    f_ssp.close()
+    f_ssm.close()
+
+    with open(CACHE_PATH, "rb") as f:
+        dc = pickle.load(f)
+    ss_data = dc["ss_all"]["Data"]["failHLT"].values().astype(np.float64)
+    os_data = dc["os_qcd"]["Data"]["failHLT"].values().astype(np.float64)
+
+    # High-stat unweighted QCD scaled to match Data SS excess over Top + prompt + W_np + Z_np
+    ss_fixed = ss_all["Top"][0].sum() + sum(
+        ss_prm[g][0].sum() for g in ["Z", "Diboson", "PhotonInduced"]
+    )
+    qcd_target = float(
+        ss_data.sum() - ss_fixed - ss_np["W"][0].sum() - ss_np["Z"][0].sum()
+    )
+    with open(QCD_UNW_PKL, "rb") as f:
+        qh = pickle.load(f)
+    q_os = qh["bothID_noTrig_noIso_OS"].values().astype(np.float64)
+    q_ss = qh["bothID_noTrig_noIso_SS"].values().astype(np.float64)
+    qs = qcd_target / q_ss.sum()
+    nontop_np = {
+        "W": {"os": os_np["W"], "ss": ss_np["W"]},
+        "Z": {"os": os_np["Z"], "ss": ss_np["Z"]},
+        "QCD": {"os": (q_os * qs, q_os * qs**2), "ss": (q_ss * qs, q_ss * qs**2)},
+    }
+
+    proto = load_proto_inputs()
+    hlt_labels = proto["hlt_labels"]
+    z_proto_nom = proto["os_procs"]["Z"][0]
+    ratio_up = np.where(
+        z_proto_nom[..., None] > 0.0,
+        proto["z_os_hlt_up"] / np.maximum(z_proto_nom[..., None], 1e-30),
+        1.0,
+    )
+    print(
+        f"Loaded inputs: SS Data={ss_data.sum():.0f}, Top_tot_SS={ss_all['Top'][0].sum():.1f}, NonTop_NP_SS={ss_data.sum()-ss_fixed:.1f} (QCD={qcd_target:.0f})",
+        flush=True,
+    )
+
+    return {
+        "ss_data": ss_data,
+        "os_data": os_data,
+        "os_all": os_all,
+        "ss_all": ss_all,
+        "os_prm": os_prm,
+        "ss_prm": ss_prm,
+        "os_np": os_np,
+        "ss_np": ss_np,
+        "nontop_np": nontop_np,
+        "hlt_labels": hlt_labels,
+        "ratio_up": ratio_up,
+    }
+
+
+def fit_smooth_R_nontop(vo, wo, vs, ws):
+    """Smooth 2D quadratic R(pT, uT, q) = exp(poly2D(2,2) + c_q*q) for OS(q)/(0.5*SS_merged)."""
+    O9 = np.array(
+        [
+            vo[:, [i for i, m in enumerate(PT_MAP_17_TO_9) if m == b]].sum(axis=(0, 1))
+            for b in range(9)
+        ]
+    )
+    OW9 = np.array(
+        [
+            wo[:, [i for i, m in enumerate(PT_MAP_17_TO_9) if m == b]].sum(axis=(0, 1))
+            for b in range(9)
+        ]
+    )
+    S9_m = np.array(
+        [
+            vs[:, [i for i, m in enumerate(PT_MAP_17_TO_9) if m == b]].sum(
+                axis=(0, 1, 3)
+            )
+            for b in range(9)
+        ]
+    )
+    SW9_m = np.array(
+        [
+            ws[:, [i for i, m in enumerate(PT_MAP_17_TO_9) if m == b]].sum(
+                axis=(0, 1, 3)
+            )
+            for b in range(9)
+        ]
+    )
+    S9 = 0.5 * S9_m[:, :, None]
+    SW9 = 0.25 * SW9_m[:, :, None]
+    R_obs = O9 / np.maximum(S9, 1e-12)
+    R_err = R_obs * np.sqrt(
+        OW9 / np.maximum(O9**2, 1e-12) + SW9 / np.maximum(S9**2, 1e-12)
+    )
+
+    pt9_c = 0.5 * (PT_COARSE_EDGES[:-1] + PT_COARSE_EDGES[1:])
+    pt17_c = 0.5 * (PT_FINE_EDGES[:-1] + PT_FINE_EDGES[1:])
+    mu_p, sd_p = pt9_c.mean(), pt9_c.std()
+    xp9 = (pt9_c - mu_p) / sd_p
+    xp17 = (pt17_c - mu_p) / sd_p
+    u = np.arange(10, dtype=np.float64) + 0.5
+    xu = (u - u.mean()) / u.std()
+    qv = np.array([-1.0, +1.0])
+
+    def _design(xp):
+        npt = len(xp)
+        cols = []
+        for kp in range(3):
+            for ku in range(3):
+                cols.append(
+                    np.broadcast_to(
+                        (xp[:, None] ** kp * xu[None, :] ** ku)[:, :, None],
+                        (npt, 10, 2),
+                    )
+                )
+        cols.append(np.broadcast_to(qv[None, None, :], (npt, 10, 2)))
+        return np.stack([c.ravel() for c in cols], axis=1)
+
+    X9 = _design(xp9)
+    X17 = _design(xp17)
+    y = R_obs.ravel()
+    sig = np.maximum(R_err.ravel(), 1e-6)
+    c0 = np.zeros(X9.shape[1])
+    c0[0] = np.log(vo.sum() / vs.sum())
+    res = minimize(
+        lambda c: np.sum(((np.exp(X9 @ c) - y) / sig) ** 2), c0, method="BFGS"
+    )
+    return (
+        np.exp(X17 @ res.x).reshape(17, 10, 2),
+        float(res.fun),
+        int(y.size - X9.shape[1]),
+    )
+
+
+def build_nontop_R_templates(nontop_np):
+    w_ss_tot = nontop_np["W"]["ss"][0].sum()
+    q_ss_tot = nontop_np["QCD"]["ss"][0].sum()
+
+    def _comb(fW):
+        fQ = (q_ss_tot + (1.0 - fW) * w_ss_tot) / q_ss_tot
+        vo = (
+            fW * nontop_np["W"]["os"][0]
+            + nontop_np["Z"]["os"][0]
+            + fQ * nontop_np["QCD"]["os"][0]
+        )
+        wo = (
+            fW**2 * nontop_np["W"]["os"][1]
+            + nontop_np["Z"]["os"][1]
+            + fQ**2 * nontop_np["QCD"]["os"][1]
+        )
+        vs = (
+            fW * nontop_np["W"]["ss"][0]
+            + nontop_np["Z"]["ss"][0]
+            + fQ * nontop_np["QCD"]["ss"][0]
+        )
+        ws = (
+            fW**2 * nontop_np["W"]["ss"][1]
+            + nontop_np["Z"]["ss"][1]
+            + fQ**2 * nontop_np["QCD"]["ss"][1]
+        )
+        return vo, wo, vs, ws
+
+    R_nom, c2, ndf = fit_smooth_R_nontop(*_comb(1.0))
+    R_Wup, _, _ = fit_smooth_R_nontop(*_comb(1.5))
+    R_Wdn, _, _ = fit_smooth_R_nontop(*_comb(0.5))
+    vo_n, _, vs_n, _ = _comb(1.0)
+    w_os = vo_n.sum(axis=0)
+
+    def _norm_shape(Rv):
+        return Rv / (np.sum(w_os * (Rv / R_nom)) / np.sum(w_os))
+
+    return {
+        "R_const": float(vo_n.sum() / vs_n.sum()),
+        "R_nom": R_nom,
+        "R_Wup": _norm_shape(R_Wup),
+        "R_Wdn": _norm_shape(R_Wdn),
+        "fit_chi2": c2,
+        "fit_ndf": ndf,
+    }
+
+
+def _mk_h(arr, axes, var=None):
+    if var is None:
+        h = hist.Hist(*axes, storage=hist.storage.Double())
+        h.values()[...] = arr
+        return h
+    h = hist.Hist(*axes, storage=hist.storage.Weight())
+    h.values()[...] = arr
+    h.variances()[...] = np.maximum(var, 0.0)
+    return h
+
+
+def run_fit(
+    inputs, mode, label, ss_eta_factor, order_spec, use_mc_R=False, bb_mode="lite"
+):
+    t0 = time.time()
+    ss_d, _, ax_ss = rebin_4d(
+        inputs["ss_data"],
+        inputs["ss_data"],
+        eta_factor=ss_eta_factor,
+        pt_edges_out=PT_COARSE_EDGES,
+        merge_charge=True,
+    )
+    os_d, _, ax_os = rebin_4d(
+        inputs["os_data"], inputs["os_data"], eta_factor=1, pt_edges_out=PT_FINE_EDGES
+    )
+
+    ss_p, os_p = {}, {}
+    if mode == "old1q":
+        mc_list = ["Z", "Top", "W", "Diboson", "PhotonInduced"]
+        for p in mc_list:
+            ss_p[p] = rebin_4d(
+                inputs["ss_all"][p][0],
+                inputs["ss_all"][p][1],
+                eta_factor=ss_eta_factor,
+                pt_edges_out=PT_COARSE_EDGES,
+                merge_charge=True,
+            )[:2]
+            os_p[p] = inputs["os_all"][p]
+        fake_name = "FakeQCD"
+        r_const = R_OS_SS_NOM
+        r_info = {"R_const": r_const}
+    else:
+        # Keep Top_prompt (+/-6%) + Top_nonprompt (+/-50%) separate; absorb W_np + Z_np + QCD into FakeNonTop
+        mc_list = ["Z", "Top_prompt", "Top_nonprompt", "Diboson", "PhotonInduced"]
+        for p in ["Z", "Diboson", "PhotonInduced"]:
+            ss_p[p] = rebin_4d(
+                inputs["ss_prm"][p][0],
+                inputs["ss_prm"][p][1],
+                eta_factor=ss_eta_factor,
+                pt_edges_out=PT_COARSE_EDGES,
+                merge_charge=True,
+            )[:2]
+            os_p[p] = inputs["os_prm"][p]
+        ss_p["Top_prompt"] = rebin_4d(
+            inputs["ss_prm"]["Top"][0],
+            inputs["ss_prm"]["Top"][1],
+            eta_factor=ss_eta_factor,
+            pt_edges_out=PT_COARSE_EDGES,
+            merge_charge=True,
+        )[:2]
+        os_p["Top_prompt"] = inputs["os_prm"]["Top"]
+        ss_p["Top_nonprompt"] = rebin_4d(
+            inputs["ss_np"]["Top"][0],
+            inputs["ss_np"]["Top"][1],
+            eta_factor=ss_eta_factor,
+            pt_edges_out=PT_COARSE_EDGES,
+            merge_charge=True,
+        )[:2]
+        os_p["Top_nonprompt"] = inputs["os_np"]["Top"]
+        fake_name = "FakeNonTop"
+        r_info = build_nontop_R_templates(inputs["nontop_np"])
+        r_const = r_info["R_const"]
+
+    ss_mc_nom = sum(ss_p[p][0] for p in mc_list)
+    cell_data = ss_d.sum(axis=(1, 2, 3))
+    cell_excess = cell_data - ss_mc_nom.sum(axis=(1, 2, 3))
+    occ = {
+        "n_cells": int(cell_data.size),
+        "n_bins_4d": int(ss_d.size),
+        "min_data_cell": float(cell_data.min()),
+        "min_excess_cell": float(cell_excess.min()),
+        "n_nonpos_excess_cells": int(np.sum(cell_excess <= 0.0)),
+    }
+
+    with tempfile.TemporaryDirectory() as outdir:
+        writer = tensorwriter.TensorWriter(sparse=True)
+        writer.add_channel(ax_ss, "ss_failHLT")
+        writer.add_channel(ax_os, "os_failHLT")
+        writer.add_data(_mk_h(ss_d, ax_ss), "ss_failHLT")
+        writer.add_data(_mk_h(os_d, ax_os), "os_failHLT")
+
+        for p in mc_list:
+            is_sig = p == "Z"
+            writer.add_process(
+                _mk_h(ss_p[p][0], ax_ss, ss_p[p][1]), p, "ss_failHLT", signal=is_sig
+            )
+            writer.add_process(
+                _mk_h(os_p[p][0], ax_os, os_p[p][1]), p, "os_failHLT", signal=is_sig
+            )
+
+        vol_ss = phase_space_volume(ax_ss)
+        vol_os_raw = phase_space_volume(ax_os)
+        R_4d = (
+            r_info["R_nom"][None, :, :, :]
+            if use_mc_R
+            else np.full((1, 17, 10, 2), r_const, dtype=np.float64)
+        )
+        vol_os = vol_os_raw * R_4d
+        mean_dens = max(float(cell_excess.sum()), 500.0) / vol_ss.sum()
+        f_ss_nom = vol_ss * mean_dens
+        f_os_nom = vol_os * mean_dens
+
+        writer.add_process(
+            _mk_h(f_ss_nom, ax_ss, np.zeros_like(f_ss_nom)),
+            fake_name,
+            "ss_failHLT",
+            signal=False,
+        )
+        writer.add_process(
+            _mk_h(f_os_nom, ax_os, np.zeros_like(f_os_nom)),
+            fake_name,
+            "os_failHLT",
+            signal=False,
+        )
+        writer.add_norm_systematic(
+            f"CMS_{fake_name}_OSSS_failHLT",
+            fake_name,
+            "os_failHLT",
+            1.25,
+            constrained=True,
+        )
+
+        if use_mc_R:
+            h_up = _mk_h(
+                f_os_nom * (r_info["R_Wup"] / r_info["R_nom"])[None, :, :, :], ax_os
+            )
+            h_dn = _mk_h(
+                f_os_nom * (r_info["R_Wdn"] / r_info["R_nom"])[None, :, :, :], ax_os
+            )
+            writer.add_systematic(
+                [h_up, h_dn],
+                f"CMS_{fake_name}_OSSS_Wfrac",
+                fake_name,
+                "os_failHLT",
+                mirror=False,
+                symmetrize=None,
+                constrained=True,
+            )
+            q_up = np.array([1.05, 0.95])[None, None, None, :]
+            q_dn = np.array([0.95, 1.05])[None, None, None, :]
+            writer.add_systematic(
+                [_mk_h(f_os_nom * q_up, ax_os), _mk_h(f_os_nom * q_dn, ax_os)],
+                f"CMS_{fake_name}_OSSS_qAsym",
+                fake_name,
+                "os_failHLT",
+                mirror=False,
+                symmetrize=None,
+                constrained=True,
+            )
+
+        for ch in ["ss_failHLT", "os_failHLT"]:
+            writer.add_norm_systematic("CMS_VV", "Diboson", ch, 1.16, constrained=True)
+            if mode == "old1q":
+                writer.add_norm_systematic("CMS_Top", "Top", ch, 1.06, constrained=True)
+                writer.add_norm_systematic(
+                    "CMS_Top_failHLT", "Top", ch, 1.50, constrained=True
+                )
+                writer.add_norm_systematic(
+                    "CMS_W_failHLT", "W", ch, 1.50, constrained=True
+                )
+            else:
+                writer.add_norm_systematic(
+                    "CMS_Top", "Top_prompt", ch, 1.06, constrained=True
+                )
+                writer.add_norm_systematic(
+                    "CMS_Top", "Top_nonprompt", ch, 1.06, constrained=True
+                )
+                writer.add_norm_systematic(
+                    "CMS_Top_failHLT", "Top_nonprompt", ch, 1.50, constrained=True
+                )
+
+        ax_hlt = hist.axis.StrCategory(inputs["hlt_labels"], name="insituEffParm")
+        h_hlt = hist.Hist(*ax_os, ax_hlt, storage=hist.storage.Double())
+        h_hlt.values()[...] = os_p["Z"][0][..., None] * inputs["ratio_up"]
+        writer.add_systematic(
+            h_hlt,
+            "",
+            "Z",
+            "os_failHLT",
+            mirror=True,
+            syst_axes=["insituEffParm"],
+            constrained=False,
+        )
+
+        writer.write(outfolder=outdir, outfilename="fit")
+        indata = inputdata.FitInputData(os.path.join(outdir, "fit.hdf5"))
+
+        model = load_model(
+            "wremnants.postprocessing.insitu_axes.InsituProbeModel",
+            indata,
+            "ss_failHLT,os_failHLT",
+            fake_name,
+            "pt,recoUT_quantile",
+            "eta",
+            order_spec,
+            "none",
+        )
+        opts = make_data_options(noBinByBinStat=False)
+        opts.binByBinStatMode = bb_mode
+        opts.binByBinStatType = "automatic"
+        f = fitter.Fitter(indata, model, opts)
+        f.set_nobs(indata.data_obs)
+        f.minimize()
+
+        nll, grad, hess = f.loss_val_grad_hess()
+        hess_np = hess.numpy()
+        n_nonpos_eig = int(
+            np.sum(np.linalg.eigvalsh(0.5 * (hess_np + hess_np.T)) <= 0.0)
+        )
+        edmval, cov = f.edmval_cov(grad, hess)
+        edmval = float(edmval)
+
+        x_val = f.x.numpy()
+        x_err = np.sqrt(np.maximum(np.diag(cov), 0.0))
+        p_names = [p.decode() if isinstance(p, bytes) else str(p) for p in model.params]
+        s_names = [s.decode() if isinstance(s, bytes) else str(s) for s in indata.systs]
+        params = {
+            n: (float(v), float(e)) for n, v, e in zip(p_names + s_names, x_val, x_err)
+        }
+
+        lna_vals = np.array([params[n][0] for n in p_names if n.startswith("lnAmpl_")])
+        lna_errs = np.array([params[n][1] for n in p_names if n.startswith("lnAmpl_")])
+        n_collapsed = int(
+            np.sum((lna_vals < -5.0) | (lna_errs > 5.0) | ~np.isfinite(lna_errs))
+        )
+
+        exp_tot = f.expected_yield(profile=True, full=False).numpy()
+        n_ss = ss_d.size
+        mu_ss = exp_tot[:n_ss].reshape(ss_d.shape)
+        exp_by_proc = f._compute_yields(
+            inclusive=False, profile=True, full=False
+        ).numpy()
+        proc_names = [
+            p.decode() if isinstance(p, bytes) else str(p) for p in indata.procs
+        ]
+        ss_by_proc = {
+            pn: exp_by_proc[:n_ss, ip].reshape(ss_d.shape)
+            for ip, pn in enumerate(proc_names)
+        }
+        os_by_proc = {
+            pn: exp_by_proc[n_ss:, ip].reshape(os_d.shape)
+            for ip, pn in enumerate(proc_names)
+        }
+
+        def _c2(y, m, sum_axes):
+            yp = y.sum(axis=sum_axes) if sum_axes else y
+            mp = m.sum(axis=sum_axes) if sum_axes else m
+            return float(np.sum((yp - mp) ** 2 / np.maximum(mp, 1e-12)))
+
+        c2_pt = _c2(ss_d, mu_ss, (0, 2, 3))
+        c2_ut = _c2(ss_d, mu_ss, (0, 1, 3))
+        c2_eta = _c2(ss_d, mu_ss, (1, 2, 3))
+        c2_utpt9 = _c2(ss_d, mu_ss, (0, 3))
+        nd_utpt9 = 90 - (1 + model.n_terms)
+        p_utpt9 = float(stats.chi2.sf(c2_utpt9, max(1, nd_utpt9)))
+        y_eu8 = ss_d.sum(axis=(1, 3)).reshape(8, ss_d.shape[0] // 8, 10).sum(axis=1)
+        m_eu8 = mu_ss.sum(axis=(1, 3)).reshape(8, ss_d.shape[0] // 8, 10).sum(axis=1)
+        c2_eu8 = float(np.sum((y_eu8 - m_eu8) ** 2 / np.maximum(m_eu8, 1e-12)))
+        nd_eu8 = 80 - 8 - 9  # 8 eta x 10 uT minus marginals (63 dof)
+        p_eu8 = float(stats.chi2.sf(c2_eu8, nd_eu8))
+
+        def _get_hlt(name):
+            return params[f"_{name}"] if f"_{name}" in params else params[name]
+
+        hlt_vals = np.array([_get_hlt(n)[0] for n in inputs["hlt_labels"]])
+        hlt_errs = np.array([_get_hlt(n)[1] for n in inputs["hlt_labels"]])
+        f_ss = float(ss_by_proc[fake_name].sum())
+        f_os = float(os_by_proc[fake_name].sum())
+        dt = time.time() - t0
+        top_p = params["CMS_Top_failHLT"]
+        r_p = params[f"CMS_{fake_name}_OSSS_failHLT"]
+        w_str = (
+            f"W={params['CMS_W_failHLT'][0]:+.2f}±{params['CMS_W_failHLT'][1]:.2f}, "
+            if mode == "old1q"
+            else ""
+        )
+        wf_str = (
+            f" | Wf={params[f'CMS_{fake_name}_OSSS_Wfrac'][0]:+.2f}, qA={params[f'CMS_{fake_name}_OSSS_qAsym'][0]:+.2f}"
+            if use_mc_R
+            else ""
+        )
+
+        print(
+            f"[{label:44s}] ({dt:5.1f}s) npar={model.npou:2d}, edm={edmval:.1e}, nonpos={n_nonpos_eig}, "
+            f"maxSigLnA={np.nanmax(lna_errs):.2f}(med={np.nanmedian(lna_errs):.2f},coll={n_collapsed}) | "
+            f"SS 2D={c2_utpt9:5.1f}/{nd_utpt9:2d}(p={p_utpt9:.3f}) | pt={c2_pt:4.1f} uT={c2_ut:4.1f} eta={c2_eta:4.1f} eu80={c2_eu8:4.1f}(p={p_eu8:.2f}) | "
+            f"Top={top_p[0]:+.2f}±{top_p[1]:.2f}, {w_str}R_p={r_p[0]:+.2f}±{r_p[1]:.2f}(R={f_os/f_ss:.2f},OS={f_os:.0f}){wf_str}",
+            flush=True,
+        )
+
+        return {
+            "label": label,
+            "mode": mode,
+            "fake_name": fake_name,
+            "n_par": model.npou,
+            "n_terms": model.n_terms,
+            "occ": occ,
+            "edmval": edmval,
+            "n_nonpos_eig": n_nonpos_eig,
+            "lna_vals": lna_vals,
+            "lna_errs": lna_errs,
+            "n_collapsed": n_collapsed,
+            "ss_chi2": {
+                "pt": c2_pt,
+                "uT": c2_ut,
+                "eta": c2_eta,
+                "utpt9": c2_utpt9,
+                "nd_utpt9": nd_utpt9,
+                "p_utpt9": p_utpt9,
+                "eu80": c2_eu8,
+                "p_eu80": p_eu8,
+            },
+            "params": params,
+            "fake_ss": f_ss,
+            "fake_os": f_os,
+            "hlt_vals": hlt_vals,
+            "hlt_errs": hlt_errs,
+            "ss_data": ss_d,
+            "os_data": os_d,
+            "ss_by_proc": ss_by_proc,
+            "os_by_proc": os_by_proc,
+            "ss_axes_edges": [ax.edges for ax in ax_ss],
+            "r_info": r_info,
+        }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=["old1q", "keeptop"], required=True)
+    args = parser.parse_args()
+    inputs = load_all_inputs()
+
+    if args.mode == "old1q":
+        print("=" * 125, flush=True)
+        print(
+            "MODE old1q: OLD CONFIG (Top + W in MC, analytic FakeQCD) WITH CHARGE-INTEGRATED (1q) SS",
+            flush=True,
+        )
+        print("=" * 125, flush=True)
+        specs = [
+            ("Old 1q | 48eta | 2D (3,3) | BB lite", 1, "3,3", False, "lite"),
+            ("Old 1q | 48eta | 2D (3,4:5) | BB lite", 1, "3,4:5", False, "lite"),
+            ("Old 1q | 48eta | 2D (3,4) | BB lite", 1, "3,4", False, "lite"),
+            ("Old 1q | 24eta | 2D (3,3) | BB lite", 2, "3,3", False, "lite"),
+            ("Old 1q | 48eta | 2D (3,4:5) | BB full", 1, "3,4:5", False, "full"),
+        ]
+        out = {}
+        for lbl, ef, ospec, umr, bbm in specs:
+            out[lbl] = run_fit(
+                inputs, "old1q", lbl, ef, ospec, use_mc_R=umr, bb_mode=bbm
+            )
+        out_path = os.path.join(SCRATCH, "failhlt_old1q_results.pkl")
+        with open(out_path, "wb") as f:
+            pickle.dump(out, f)
+        print(f"\nSaved old1q results to {out_path}", flush=True)
+    else:
+        print("=" * 125, flush=True)
+        print(
+            "MODE keeptop: IN-BETWEEN CONFIG (Keep Top in MC; W_np+Z_np+QCD analytic FakeNonTop) WITH 1q SS",
+            flush=True,
+        )
+        print("=" * 125, flush=True)
+        specs = [
+            ("KeepTop 1q | 48eta | 2D (3,3:4) | const R", 1, "3,3:4", False, "lite"),
+            ("KeepTop 1q | 48eta | 2D (3,3) | const R", 1, "3,3", False, "lite"),
+            ("KeepTop 1q | 48eta | 2D (3,4:5) | const R", 1, "3,4:5", False, "lite"),
+            ("KeepTop 1q | 48eta | 2D (3,4) | const R", 1, "3,4", False, "lite"),
+            ("KeepTop 1q | 48eta | 2D (3,4:5) | MC R", 1, "3,4:5", True, "lite"),
+            ("KeepTop 1q | 48eta | 2D (3,4:5) | MC R|full", 1, "3,4:5", True, "full"),
+            ("KeepTop 1q | 24eta | 2D (3,4:5) | MC R", 2, "3,4:5", True, "lite"),
+        ]
+        out = {}
+        for lbl, ef, ospec, umr, bbm in specs:
+            out[lbl] = run_fit(
+                inputs, "keeptop", lbl, ef, ospec, use_mc_R=umr, bb_mode=bbm
+            )
+        out_path = os.path.join(SCRATCH, "failhlt_keeptop_results.pkl")
+        with open(out_path, "wb") as f:
+            pickle.dump(out, f)
+        print(f"\nSaved keeptop results to {out_path}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
