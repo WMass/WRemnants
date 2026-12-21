@@ -15,6 +15,7 @@ import ROOT
 import narf
 from wremnants.production import (
     generator_level_definitions,
+    mcstat_folds,
     muon_calibration,
     muon_efficiencies_binned,
     muon_efficiencies_cvh,
@@ -85,6 +86,12 @@ parser.add_argument(
     "templates and syst tensors are filled, and the in-situ variations are "
     "re-linearised around it. Default None = iteration 0 (theta_central=0, "
     "== SF=1, current behaviour).",
+)
+parser.add_argument(
+    "--stitchingHists",
+    action="store_true",
+    help="For Z samples, store the boson mass (preFSR and LHE) of the selected events vs. the "
+    "LHE boson pT, the mT and the isolation, to check the stitching of samples split in mass",
 )
 parser.add_argument(
     "--onlyTheorySyst",
@@ -193,8 +200,8 @@ parser.add_argument(
 parser.add_argument(
     "--recoilQtMax",
     type=float,
-    default=120.0,
-    help="Evaluate the recoil calibration at min(ptV, RECOILQTMAX): the calibration is derived from Z events and has no statistics above ~150 GeV, where the model extrapolates. The uncapped calibration is stored as a systematic variation (nominal_recoilQtExtrap). 0 or a negative value disables the cap",
+    default=200.0,
+    help="Evaluate the recoil calibration at min(ptV, RECOILQTMAX): the calibration is derived from Z events and fitted up to 200 GeV, above which the model extrapolates. The uncapped calibration is stored as a systematic variation (nominal_recoilQtExtrap). 0 or a negative value disables the cap",
 )
 
 args = parser.parse_args()
@@ -837,9 +844,9 @@ def build_graph(df, dataset):
 
     helicity_smoothing_helpers = {}
     if isWorZ:
-        label = dataset.name[0] if isW else "Z"
-        if label in helicity_smoothing_helpers_procs.keys():
-            helicity_smoothing_helpers = helicity_smoothing_helpers_procs[label]
+        helicity_smoothing_helpers = theory_corrections.get_helicity_smoothing_helpers(
+            helicity_smoothing_helpers_procs, dataset.name
+        )
 
     # disable auxiliary histograms when unfolding to reduce memory consumptions, or when doing the original theory agnostic without --poiAsNoi
     auxiliary_histograms = True
@@ -1122,6 +1129,12 @@ def build_graph(df, dataset):
         useGlobalOrTrackerVeto=useGlobalOrTrackerVeto,
     )
 
+    # In the measurement the probe must be the surviving veto muon.
+    # The effMC pre-step defines its own loose probe before the veto.
+    if cvhVetoLeak and not args.makeInsituEffMC:
+        df, _ = muon_efficiencies_cvh.define_cvh_veto_leak(df)
+        df = df.Filter("Sum(vetoMuons) == 1", "oneVetoMuonAfterCvhLeak")
+
     # Build the event weight from the veto (probe) muon BEFORE the good-muon
     # selection (mirrors the dilepton histmaker, which builds the muon SF weight
     # from the veto-level muons). For a selected W event the single veto muon
@@ -1310,9 +1323,6 @@ def build_graph(df, dataset):
                     )
                 )
         return results, weightsum
-    if cvhVetoLeak:
-        df, _ = muon_efficiencies_cvh.define_cvh_veto_leak(df)
-        df = df.Filter("Sum(vetoMuons) == 1", "oneVetoMuonAfterCvhLeak")
 
     df = muon_selections.select_good_muons(
         df,
@@ -1427,7 +1437,10 @@ def build_graph(df, dataset):
     ########################################################################
     # gen match to bare muons to select only prompt muons from MC processes, but also including tau decays (defined here because needed for veto SF)
     if not dataset.is_data and not isQCDMC and not args.noGenMatchMC:
-        df = generator_level_definitions.define_postfsr_vars(df)
+        # onia samples: the muons of the onium decay are not flagged prompt, match to them as well
+        df = generator_level_definitions.define_postfsr_vars(
+            df, onia_as_prompt=dataset.group == "Quarkonia"
+        )
         df = df.Filter(
             "wrem::hasMatchDR2(goodMuons_eta0,goodMuons_phi0,GenPart_eta[postfsrMuons],GenPart_phi[postfsrMuons],0.09)"
         )
@@ -2570,6 +2583,11 @@ def build_graph(df, dataset):
         nominal = df.HistoBoost("nominal", axes, cols)
         results.append(nominal)
     else:
+        if args.mcStatFolds > 1:
+            # the nominal and all its variations booked from axes and cols below
+            df, axes, cols = mcstat_folds.add_mc_stat_fold_axis(
+                df, axes, cols, args.mcStatFolds, args.mcStatFoldSeed
+            )
         nominal = df.HistoBoost("nominal", axes, [*cols, "nominal_weight"])
         results.append(nominal)
         results.append(
@@ -2580,6 +2598,37 @@ def build_graph(df, dataset):
                 storage=hist.storage.Double(),
             )
         )
+        if args.stitchingHists and isZ:
+            # as w_z_gen_dists.py --stitchingHists, for the selected events (eta and pt
+            # acceptance of the nominal histogram, with its mT and isolation categories)
+            axes_sel = [
+                hist.axis.Regular(
+                    1, template_mineta, template_maxeta, name="eta", flow=False
+                ),
+                hist.axis.Regular(
+                    1, template_minpt, template_maxpt, name="pt", flow=False
+                ),
+                *axes_abcd,
+            ]
+            cols_sel = [
+                "goodMuons_eta0",
+                "goodMuons_pt0",
+                "transverseMass",
+                "goodMuons_relIso0",
+            ]
+            for col in ["massVgen", "massVlhe"]:
+                results.append(
+                    df.HistoBoost(
+                        f"stitching_{col}",
+                        [
+                            hist.axis.Variable(binning.stitching_mass_edges, name=col),
+                            binning.axis_ptVlhe_stitching,
+                            *axes_sel,
+                        ],
+                        [col, "ptVlhe", *cols_sel, "nominal_weight"],
+                        storage=hist.storage.Weight(),
+                    )
+                )
 
         cols_scaleMET_pt = [
             x.replace("transverseMass", "transverseMass_scaleMET_pt").replace(
@@ -2722,7 +2771,7 @@ def build_graph(df, dataset):
                 theory_corrs,
                 base_name="nominal",
                 modify_central_weight=not args.theoryCorrAltOnly,
-                isW=isW,
+                isW=isW or isBSM,
                 storage_type=storage_type,
             )
         if isWorZ:

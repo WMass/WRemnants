@@ -1,5 +1,6 @@
 import os
 import pickle
+import re
 
 import h5py
 import hist
@@ -8,6 +9,7 @@ import numpy as np
 import ROOT
 from scipy.interpolate import make_smoothing_spline
 
+from wremnants import vacuum_polarization
 from wremnants.production import generator_level_definitions, helicity_utils
 from wremnants.production.correctionsTensor_helper import (
     makeCorrectionsTensor,
@@ -20,19 +22,23 @@ from wums import logging
 logger = logging.child_logger(__name__)
 
 
+def _checked_index_expr(expr):
+    return re.sub(r"\[(\d+)\]", r".at(\1)", expr)
+
+
 def expand_pdf_entries(pdf, alphas=False, renorm=False):
     info = theory_utils.pdfMap[pdf]
     first_entry = info.get("first_entry", 0)
     pdfBranch = info["branch"]
     if alphas:
-        vals = info["alphas"]
+        vals = [_checked_index_expr(x) for x in info["alphas"]]
     else:
         last_entry = first_entry + info["entries"]
-        vals = [info["branch"] + f"[{i}]" for i in range(first_entry, last_entry)]
+        vals = [f"{pdfBranch}.at({i})" for i in range(first_entry, last_entry)]
 
     if renorm:
         vals = [
-            f"std::clamp<float>({x}/{vals[0]}*{pdfBranch}[{first_entry}], -theory_weight_truncate, theory_weight_truncate)"
+            f"std::clamp<float>({x}/{vals[0]}*{pdfBranch}.at({first_entry}), -theory_weight_truncate, theory_weight_truncate)"
             for x in vals
         ]
     else:
@@ -199,10 +205,26 @@ def load_corr_helpers(
     for proc in procs:
         corr_helpers[proc] = {}
         for i, generator in enumerate(generators):
+            if samples.is_bsm(proc) and generator in theory_corr_weight_map:
+                logger.warning(
+                    f"Skipping theory correction {generator} for BSM process {proc} "
+                    "(requires MiNNLO LHEPdfWeight branches)"
+                )
+                continue
             if proc.startswith("WtoNMu") and i == 0:
                 label = "BSM"
             else:
                 label = proc[0]
+
+            if (
+                proc in theory_utils.datasets_without_qcd_corr
+                and generator not in theory_utils.valid_ew_theory_corrections()
+            ):
+                logger.warning(
+                    f"Correction {generator} does not cover the mass range of process {proc}, "
+                    "no correction will be applied for this process!"
+                )
+                continue
 
             candidate_fnames = [
                 f"{base_dir}/{generator}_Corr{label}.pkl.lz4",
@@ -357,10 +379,11 @@ def define_pdf_columns(df, dataset_name, pdfs, noAltUnc):
         return df
 
     for i, pdf in enumerate(pdfs):
+        # a set missing in this sample skips only that set
         try:
             pdfInfo = theory_utils.pdf_info_map(dataset_name, pdf)
         except ValueError:
-            return df
+            continue
 
         logger.info(f"Defining PDF weights for PDF set {pdf}")
 
@@ -372,7 +395,10 @@ def define_pdf_columns(df, dataset_name, pdfs, noAltUnc):
         start = 0 if "first_entry" not in pdfInfo else pdfInfo["first_entry"]
 
         if pdfBranch not in df.GetColumnNames():
-            return df
+            logger.warning(
+                f"PDF branch {pdfBranch} of {pdf} not found for sample {dataset_name}"
+            )
+            continue
 
         if "renorm" in pdfInfo and pdfInfo["renorm"]:
             df = df.Define(
@@ -395,7 +421,7 @@ def define_pdf_columns(df, dataset_name, pdfs, noAltUnc):
                 f"Eigen::TensorFixedSize<double, Eigen::Sizes<{len(pdfInfo['alphas'])}>> res; "
                 + " ".join(
                     [
-                        f"res({i}) = nominal_weight/central_pdf_weight*{p};"
+                        f"res({i}) = nominal_weight/central_pdf_weight*{_checked_index_expr(p)};"
                         for i, p in enumerate(pdfInfo["alphas"])
                     ]
                 )
@@ -453,7 +479,7 @@ def define_central_pdf_weight(df, dataset_name, pdf):
     first_entry = pdfInfo.get("first_entry", 0)
     return df.Define(
         "central_pdf_weight",
-        f"std::clamp<float>({pdfBranch}[{first_entry}], -theory_weight_truncate, theory_weight_truncate)",
+        f"std::clamp<float>({pdfBranch}.at({first_entry}), -theory_weight_truncate, theory_weight_truncate)",
     )
 
 
@@ -463,10 +489,33 @@ def define_theory_weights_and_corrs(
     if "LHEPart_status" in df.GetColumnNames():
         df = generator_level_definitions.define_lhe_vars(df)
 
+    vp_table = getattr(args, "dyVacuumPolarization", None)
+    if vp_table and vacuum_polarization.applies_to_dataset(dataset_name):
+        if not df.HasColumn("massVlhe"):
+            raise ValueError(
+                f"{dataset_name}: DY vacuum polarization requires the LHE dimuon mass"
+            )
+        if (
+            args.theoryCorr
+            and not args.theoryCorrAltOnly
+            and args.theoryCorr[0] in helpers.get(dataset_name, {})
+            and args.theoryCorr[0] in theory_utils.valid_ew_theory_corrections()
+        ):
+            raise ValueError(
+                f"{dataset_name}: cannot combine DY vacuum polarization with central "
+                f"EW correction {args.theoryCorr[0]}"
+            )
+        vp = vacuum_polarization.load_vacuum_polarization(vp_table)
+        logger.info(
+            f"Applying SCETlib continuum photon rate to {dataset_name} "
+            f"using {vp_table} (sha256 {vp.sha256})"
+        )
+        df = df.Define("dy_vacuum_polarization_weight", vp.rdf_helper(), ["massVlhe"])
+
     if "powheg" not in dataset_name:
         # no preFSR particles in powheg samples
         df = generator_level_definitions.define_prefsr_vars(df)
-        if not dataset_name.startswith(("WtoNMuMass", "WtoMuNuSMEFT")):
+        if not samples.is_bsm(dataset_name):
             # no intermediate bosons in some events in madgraph samples
             logger.debug(f"Define intermediate gen variables for {dataset_name}")
             df = generator_level_definitions.define_intermediate_gen_vars(
@@ -483,6 +532,8 @@ def define_theory_weights_and_corrs(
         df = generator_level_definitions.define_ew_vars(df)
 
     df = df.DefinePerSample("theory_weight_truncate", "10.")
+    # before any weight expression: it is part of all of them (build_weight_expr)
+    df = define_lepton_mass_threshold_weight(df, dataset_name)
     if (
         helicity_smoothing_helpers
         and "pdf_central" in helicity_smoothing_helpers.keys()
@@ -514,7 +565,10 @@ def define_theory_weights_and_corrs(
     )
 
     if args.highptscales:
-        df = df.Define("extra_weight", "MEParamWeightAltSet3[0]")
+        if dataset_name in theory_utils.datasets_largeptscales_nominal:
+            logger.info(f"{dataset_name} has largeptscales as nominal, not reweighted")
+        else:
+            df = df.Define("extra_weight", "MEParamWeightAltSet3.at(0)")
     df = define_nominal_weight(df)
     df = define_pdf_columns(df, dataset_name, args.pdfs, args.altPdfOnlyCentral)
     df = define_breit_wigner_weights(df, dataset_name)
@@ -554,6 +608,16 @@ def build_weight_expr(df, exclude_weights=[]):
     if "central_weight" in valid_cols:
         logger.info("Adding additional central weight 'central_weight'")
         found_weights.append("central_weight")
+
+    if (
+        "dy_vacuum_polarization_weight" in valid_cols
+        and "dy_vacuum_polarization_weight" not in exclude_weights
+    ):
+        found_weights.append("dy_vacuum_polarization_weight")
+
+    if "lepton_mass_threshold_weight" in valid_cols:
+        logger.info("Adding the lepton mass threshold weight")
+        found_weights.append("lepton_mass_threshold_weight")
 
     weight_expr = "*".join(found_weights)
 
@@ -1162,7 +1226,78 @@ def make_helicity_smoothing_helpers(
                 )
             )
 
+    # datasets with their own helicity cross sections: only the QCD scale uncertainty
+    for key, fname in theory_utils.own_helicity_xsecs_files.items():
+        if "qcdScale" not in corrs:
+            break
+        filename = f"{common.data_dir}/angularCoefficients/{fname}"
+        if not os.path.isfile(filename):
+            logger.warning(
+                f"No helicity cross sections {filename} for {key}, its QCD scale "
+                "uncertainties by helicity are not made"
+            )
+            continue
+        helicity_smoothing_helpers_procs[key] = {
+            "qcdScale": make_qcd_uncertainty_helper_by_helicity(
+                is_z=True,
+                filename=filename,
+                rebin_ptVgen=False,
+                return_tensor=True,
+                massVgen_edges=theory_utils.own_helicity_xsecs_mass_edges.get(key),
+            )
+        }
+
     return helicity_smoothing_helpers_procs
+
+
+def replace_axis_edges(h, axis_name, edges):
+    """Copy of h with the edges of the axis axis_name replaced (same number of bins)"""
+    ax = h.axes[axis_name]
+    if len(edges) != len(ax.edges):
+        raise ValueError(
+            f"{len(edges) - 1} bins given for the {axis_name} axis with {ax.size} bins"
+        )
+    new_ax = hist.axis.Variable(
+        edges,
+        name=axis_name,
+        underflow=ax.traits.underflow,
+        overflow=ax.traits.overflow,
+    )
+    axes = [new_ax if a.name == axis_name else a for a in h.axes]
+    hnew = hist.Hist(*axes, storage=h.storage_type())
+    hnew.view(flow=True)[...] = h.view(flow=True)
+    return hnew
+
+
+def define_lepton_mass_threshold_weight(df, dataset_name):
+    """Threshold factor beta (3 - beta^2) / 2 of gamma* -> l l for samples generated with
+    massless leptons in the matrix element (theory_utils.datasets_lepton_mass_threshold),
+    at the LHE dilepton mass; it multiplies the nominal weight"""
+    mass = theory_utils.datasets_lepton_mass_threshold.get(dataset_name)
+    if mass is None:
+        return df
+    logger.info(
+        f"{dataset_name}: lepton mass threshold weight with m_l = {mass} GeV at massVlhe"
+    )
+    return df.Define(
+        "lepton_mass_threshold_weight",
+        f"double r = 4. * {mass} * {mass} / (massVlhe * massVlhe);"
+        "if (r >= 1.) return 0.;"
+        "double beta = std::sqrt(1. - r);"
+        "return 0.5 * beta * (3. - beta * beta);",
+    )
+
+
+def helicity_smoothing_label(dataset_name):
+    """Key of make_helicity_smoothing_helpers for a dataset: its own entry, or W / Z"""
+    return theory_utils.datasets_own_helicity_xsecs.get(dataset_name, dataset_name[0])
+
+
+def get_helicity_smoothing_helpers(helicity_smoothing_helpers_procs, dataset_name):
+    """Return the enabled helicity smoothing helpers for a dataset."""
+    return helicity_smoothing_helpers_procs.get(
+        helicity_smoothing_label(dataset_name), {}
+    )
 
 
 def make_qcd_uncertainty_helper_by_helicity(
@@ -1172,11 +1307,19 @@ def make_qcd_uncertainty_helper_by_helicity(
     rebin_absYVgen=False,
     rebin_massVgen=False,
     return_tensor=True,
+    massVgen_edges=None,
 ):
+    """massVgen_edges: replace the edges of the massVgen axis of the helicity cross
+    sections (same number of bins), to use them for a sample outside their mass range"""
 
     # load helicity cross sections from file
     with h5py.File(filename, "r") as h5file:
         results = base_io.load_results_h5py(h5file)
+
+    if massVgen_edges is not None:
+        for key, h in results.items():
+            if isinstance(h, hist.Hist) and "massVgen" in h.axes.name:
+                results[key] = replace_axis_edges(h, "massVgen", massVgen_edges)
 
     def get_helicity_xsecs(
         suffix="",

@@ -118,6 +118,16 @@ jobs:
             { echo "Syntax error in {}"; exit 1; }
           '
 
+      - name: run unit tests
+        run: >-
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh -m pytest
+          scripts/tests/test_theory_corr_name_flags.py
+          scripts/tests/test_production_variations.py
+          scripts/tests/test_muon_weight_helpers.py
+          scripts/tests/test_bsm_theory_weights.py
+          scripts/tests/test_np_damping_wall_c2.py
+          scripts/tests/test_np_softplus.py
+
   setenv:
     runs-on: [self-hosted, linux, x64]
     needs: linting
@@ -948,6 +958,14 @@ jobs:
           scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py 
           --yscale 1.3 --baseName nominal --nominalRef nominal --hists etaAbsEta-mll mll -o $WEB_DIR -f $PLOT_DIR -p z $HIST_FILE variation 
           --varName 'powhegFOEW_Corr' --selectEntries weak_default --varLabel 'EW(virtual)' --selectAxis weak --color blue
+
+      - name: dilepton mass spectrum with and without DY vacuum polarization
+        run: >-
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/plotting/makeDataMCStackPlot.py
+          --baseName nominal_mllWide --nominalRef nominal_mllWide --hists mll --logy
+          --legCols 1 --legSize 16 --logoPos 0 --extraTextLoc 0.05 0.93 --customFigureWidth 1.3 --yscale 3
+          --rlabel 'Ratio to nominal' -o $WEB_DIR -f $PLOT_DIR -p z $HIST_FILE variation
+          --varName noVP --varLabel 'No VP' --colors red
 
       - name: dilepton rabbit mll setup
         run: >- 

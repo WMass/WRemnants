@@ -14,6 +14,7 @@ import ROOT
 import narf
 from wremnants.production import (
     generator_level_definitions,
+    mcstat_folds,
     muon_calibration,
     muon_efficiencies_binned,
     muon_efficiencies_cvh,
@@ -308,6 +309,7 @@ datasets = getDatasets(
 
 # dilepton invariant mass cuts
 mass_min, mass_max = binning.get_default_mz_window()
+axis_mll_wide = hist.axis.Regular(200, 0, 200, name="mll")
 
 ewMassBins = binning.make_bw_binning(mass=91.1535, width=2.4932, initialStep=0.010)
 
@@ -922,8 +924,10 @@ def build_graph(df, dataset):
     isZ = dataset.name in samples.zprocs
     isWorZ = isW or isZ
 
-    if isWorZ and dataset.name[0] in helicity_smoothing_helpers_procs.keys():
-        helicity_smoothing_helpers = helicity_smoothing_helpers_procs[dataset.name[0]]
+    if isWorZ:
+        helicity_smoothing_helpers = theory_corrections.get_helicity_smoothing_helpers(
+            helicity_smoothing_helpers_procs, dataset.name
+        )
     else:
         helicity_smoothing_helpers = {}
 
@@ -1129,8 +1133,14 @@ def build_graph(df, dataset):
         "secondMuons_passIso0", f"{isoBranch}[secondMuons][0] < {isoThreshold}"
     )
 
+    # Retain the wide mass validation spectrum in the standard dilepton
+    # selection. In-situ categories use the selected fit window throughout.
+    wide_validation = not insituMode and not args.noAuxiliaryHistograms
+    mass_window = (
+        axis_mll_wide.edges[[0, -1]] if wide_validation else (mass_min, mass_max)
+    )
     df = muon_selections.select_z_candidate(
-        df, mass_min, mass_max, name_first="firstMuons", name_second="secondMuons"
+        df, *mass_window, name_first="firstMuons", name_second="secondMuons"
     )
 
     df = muon_selections.select_standalone_muons(
@@ -1539,6 +1549,28 @@ def build_graph(df, dataset):
         df = df.Define(
             "ptv", "std::array<double, 2>{Mupluscor_mom4.pt(), Muminuscor_mom4.pt()}"
         )
+
+    if wide_validation:
+        results.append(
+            df.HistoBoost("nominal_mllWide", [axis_mll_wide], ["mll", "nominal_weight"])
+        )
+        if not dataset.is_data:
+            df = df.Define(
+                "nominal_weight_noVP",
+                theory_corrections.build_weight_expr(
+                    df, exclude_weights=["dy_vacuum_polarization_weight"]
+                ),
+            )
+            results.append(
+                df.HistoBoost(
+                    "nominal_mllWide_noVP",
+                    [axis_mll_wide],
+                    ["mll", "nominal_weight_noVP"],
+                )
+            )
+
+        # All existing histograms use the standard Z mass window.
+        df = df.Filter(f"mll >= {mass_min} && mll < {mass_max}")
 
     if recoilHelper is not None:
         df = recoilHelper.recoil_Z_muons(
@@ -2117,6 +2149,11 @@ def build_graph(df, dataset):
                 axes = [*axes, axis_jackknife]
                 cols = [*cols, "jackknife_sample"]
 
+            if args.mcStatFolds > 1:
+                df, axes, cols = mcstat_folds.add_mc_stat_fold_axis(
+                    df, axes, cols, args.mcStatFolds, args.mcStatFoldSeed
+                )
+
             results.append(df.HistoBoost(channel, axes, [*cols, "nominal_weight"]))
 
             if dataset.group == "Top":
@@ -2267,8 +2304,11 @@ def build_graph(df, dataset):
                     )
 
         if not dataset.is_data:
-            parmgrad_axes = [*axes[:-1], axis_corr_eta, axis_corr_phi]
-            parmgrad_cols = [*cols[:-1], "etav", "phiv", "parmgrads_k7"]
+            fold = common.mc_stat_fold_axis_name
+            axes_nofold = [a for a in axes if a.name != fold]
+            cols_nofold = [c for c in cols if c != fold]
+            parmgrad_axes = [*axes_nofold[:-1], axis_corr_eta, axis_corr_phi]
+            parmgrad_cols = [*cols_nofold[:-1], "etav", "phiv", "parmgrads_k7"]
 
             hparmgrads = df.HistoBoost(
                 f"{channel}_hparmgrads",
@@ -2279,7 +2319,7 @@ def build_graph(df, dataset):
             results.append(hparmgrads)
 
             parmgradres_axes = parmgrad_axes
-            parmgradres_cols = [*cols[:-1], "etav", "phiv", "parmgradsres_k3"]
+            parmgradres_cols = [*cols_nofold[:-1], "etav", "phiv", "parmgradsres_k3"]
 
             hparmgradsres = df.HistoBoost(
                 f"{channel}_hparmgradsres",

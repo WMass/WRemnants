@@ -13,6 +13,12 @@ jobs:
 
     # delete old folders, keep the 5 newest ones
     steps:
+      # Self-hosted runners reuse their workspace across workflows of this
+      # repo, so without a checkout this job would run whatever copy of
+      # scripts/ci/cleanup_directory.sh a previous CI job left behind.
+      - name: checkout repository
+        uses: actions/checkout@v5
+
       - name: delete old kerberos credentials
         run: |
           FILE_PATH="/tmp/krb5cc_158524"

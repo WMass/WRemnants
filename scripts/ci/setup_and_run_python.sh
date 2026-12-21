@@ -1,2 +1,2 @@
 . ./setup.sh
-python3 $@
+python3 "$@"

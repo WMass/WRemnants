@@ -78,10 +78,7 @@ class TheoryHelper(object):
 
         self.datagroups = datagroups
         corr_hists = self.datagroups.args_from_metadata("theoryCorr")
-        if len(corr_hists) > 1 and corr_hists[1].startswith(corr_hists[0] + "_"):
-            self._corr_sep = "_"
-        else:
-            self._corr_sep = ""
+        self._corr_sep = self._stored_corr_sep(corr_hists[0]) if corr_hists else "_"
         self.corr_hist_name = (
             (corr_hists[0] + self._corr_sep + "Corr") if corr_hists else None
         )
@@ -205,6 +202,18 @@ class TheoryHelper(object):
             except ValueError as e:
                 logger.warning(e)
 
+    def _stored_corr_sep(self, generator):
+        """ "" if the stored correction hists of `generator` are named `<...>Corr`
+        (older files) rather than `<...>_Corr`, else "_"."""
+        prefix = f"{self.datagroups.nominalName}_{generator}"
+        tails = [
+            k[len(prefix) :]
+            for r in self.datagroups.results.values()
+            for k in r.get("output", {})
+            if k.startswith(prefix) and "Corr" in k[len(prefix) :]
+        ]
+        return "" if tails and not any("_Corr" in t for t in tails) else "_"
+
     def set_minnlo_unc(self, minnloUnc):
         self.minnlo_unc = minnloUnc
 
@@ -263,7 +272,7 @@ class TheoryHelper(object):
             return
 
         if self.resumUnc.startswith("tnp"):
-            self.add_resum_tnp_unc(scale)
+            self.add_resum_tnp_unc(scale=scale)
 
             fo_scale = self.resumUnc == "tnp"
             self.add_transition_fo_scale_uncertainties(
@@ -298,10 +307,45 @@ class TheoryHelper(object):
                     transition=self.transitionUnc,
                 )
 
+    def own_minnlo_scale_processes(self):
+        """Processes with their own MiNNLO scale uncertainties, uncorrelated with the
+        W and Z ones: the low-mass DY (no QCD theory corrections, own scale choice)"""
+        return self.datagroups.procGroups.get("z_lowmass_samples", [])
+
+    def own_processes_members(self):
+        """Names of the members (datasets) of own_minnlo_scale_processes"""
+        names = []
+        for proc in self.own_minnlo_scale_processes():
+            (group,), restricted = self.datagroups.resolveProcesses([proc])
+            members = restricted.get(group)
+            if members is None:
+                members = [m.name for m in self.datagroups.groups[group].members]
+            names.extend(members)
+        return names
+
+    def substitute_weight_hists(self, corr_hist, weight_hist, weight_axis):
+        """The processes of own_minnlo_scale_processes have no theory-correction histograms:
+        they take the variations of corr_hist (PDF or alpha_s) from their own event weights
+        (weight_hist, category axis weight_axis), as the same nuisances as the others"""
+        members = self.own_processes_members()
+        if not members:
+            return
+        ref = self.datagroups.getHistsForProcAndSyst(
+            self.datagroups.procGroups["signal_samples"][0], corr_hist
+        )
+        labels = list(ref.axes[self.syst_ax])
+        logger.info(
+            f"Members {members} take {corr_hist} from their weights ({weight_hist})"
+        )
+        self.datagroups.addHistSubstitution(
+            members, corr_hist, weight_hist, weight_axis, self.syst_ax, labels
+        )
+
     def add_fixed_order_unc(self):
         if self.minnlo_unc and self.minnlo_unc not in ["none", None]:
             # sigma_-1 uncertainty is covered by scetlib-dyturbo uncertainties if they are used
             helicities_to_exclude = None if self.resumUnc == "minnlo" else [-1]
+            self.add_own_minnlo_scale_unc()
             for sample_group in ["signal_samples_inctau", "single_v_nonsig_samples"]:
                 if self.datagroups.procGroups.get(sample_group, None):
                     # two sets of nuisances, one binned in ~10% quantiles, and one inclusive in pt
@@ -336,6 +380,36 @@ class TheoryHelper(object):
                         symmetrize=self.theory_symmetrize,
                     )
 
+    def add_own_minnlo_scale_unc(self):
+        """MiNNLO scale uncertainties by helicity of the processes in
+        own_minnlo_scale_processes, one set of nuisances each. They include sigma_UL
+        (helicity -1): there is no resummed prediction for these processes."""
+        for proc in self.own_minnlo_scale_processes():
+            if "Pt" in self.minnlo_unc and not self.args.muRmuFPolVar:
+                fine_pt_binning = binning.ptV_binning[::2]
+                nptfine = len(fine_pt_binning) - 1
+                scale_inclusive = np.sqrt((nptfine - 1) / nptfine)
+                self.add_minnlo_scale_uncertainty(
+                    "z_lowmass_samples",
+                    extra_name="fine",
+                    rebin_pt=fine_pt_binning,
+                    scale=self.minnlo_scale,
+                    symmetrize=self.theory_symmetrize,
+                    processes=[proc],
+                    label=proc,
+                )
+            else:
+                scale_inclusive = 1.0
+            self.add_minnlo_scale_uncertainty(
+                "z_lowmass_samples",
+                extra_name="inclusive",
+                rebin_pt=[binning.ptV_binning[0], binning.ptV_binning[-1]],
+                scale=scale_inclusive * self.minnlo_scale,
+                symmetrize=self.theory_symmetrize,
+                processes=[proc],
+                label=proc,
+            )
+
     def add_minnlo_scale_uncertainty(
         self,
         sample_group,
@@ -345,14 +419,29 @@ class TheoryHelper(object):
         pt_min=None,
         scale=1.0,
         symmetrize="quadratic",
+        processes=None,
+        label=None,
     ):
+        """MiNNLO QCD scale uncertainties of sample_group, or of the given processes
+        with nuisance names from label. Without processes, the processes with their
+        own uncertainties (own_minnlo_scale_processes) are left out of the group."""
         if not sample_group or sample_group not in self.datagroups.procGroups:
             logger.warning(
                 f"Skipping QCD scale syst '{self.minnlo_unc}' for group '{sample_group}.' No process to apply it to"
             )
             return
 
-        group_name = f"QCDscale{self.sample_label(sample_group)}"
+        if processes is None:
+            own = self.own_minnlo_scale_processes()
+            processes = [sample_group]
+            if any(p in own for p in self.datagroups.procGroups[sample_group]):
+                processes = [
+                    p for p in self.datagroups.procGroups[sample_group] if p not in own
+                ]
+            if not processes:
+                return
+
+        group_name = f"QCDscale{label if label else self.sample_label(sample_group)}"
         base_name = f"{group_name}{extra_name}"
 
         pt_binned = "Pt" in self.minnlo_unc
@@ -456,7 +545,7 @@ class TheoryHelper(object):
                 preOp=preop,
                 preOpArgs=preop_args,
                 symmetrize=symmetrize,
-                processes=[sample_group],
+                processes=processes,
                 groups=[
                     group_name,
                     "QCDscale",
@@ -487,7 +576,7 @@ class TheoryHelper(object):
                     ),
                     preOpArgs=preop_args,
                     symmetrize=symmetrize,
-                    processes=[sample_group],
+                    processes=processes,
                     groups=[
                         group_name,
                         "QCDscale",
@@ -645,7 +734,7 @@ class TheoryHelper(object):
             name="theoryCorrStat",
         )
 
-    def add_resum_tnp_unc(self, magnitude, scale=1):
+    def add_resum_tnp_unc(self, scale=1):
         syst_ax = self.corr_hist.axes[self.syst_ax]
 
         tnp_has_mirror = (
@@ -1068,13 +1157,11 @@ class TheoryHelper(object):
         pdf_hist_ext = None
 
         if self.pdf_from_corr:
-            pdf_corr_hist = f"{self.corr_hist_name.replace(self._corr_sep + 'Corr', self._corr_sep + 'pdfvars' + self._corr_sep + 'Corr')}"
-            if pdf_corr_hist.replace(
-                self._corr_sep + "Corr", ""
-            ) not in self.datagroups.args_from_metadata("theoryCorr"):
+            pdf_corr_hist = self._sidecar_corr_hist("pdfvars")
+            if pdf_corr_hist is None:
                 raise RuntimeError(
-                    f"PDF correction histogram {pdf_corr_hist} not found in metadata. "
-                    "Cannot add PDF uncertainty from corrections!"
+                    f"No pdfvars correction for {self.corr_hist_name} in the theoryCorr "
+                    "metadata. Cannot add PDF uncertainty from corrections!"
                 )
             pdf_hist = pdf_corr_hist
         elif pdfName == "pdfHERAPDF20":
@@ -1086,6 +1173,8 @@ class TheoryHelper(object):
                 pdf_hist_ext += "ByHelicity"
 
         logger.info(f"Using PDF hist {pdf_hist}, apply scaling of {scale}")
+        if self.pdf_from_corr:
+            self.substitute_weight_hists(pdf_hist, pdfName, "pdfVar")
 
         pdf_ax = self.syst_ax if self.pdf_from_corr else "pdfVar"
         symHessian = pdfInfo["combine"] == "symHessian"
@@ -1111,24 +1200,6 @@ class TheoryHelper(object):
                 ],
                 **pdf_args,
             )
-            if pdf_hist_ext is not None:
-                ext_names = theory_utils.pdfNamesAsymHessian(
-                    theory_utils.pdfMap["herapdf20ext"]["entries"],
-                    pdfset=theory_utils.pdfMap["herapdf20ext"]["name"],
-                )
-                self.datagroups.addSystematic(
-                    pdf_hist_ext,
-                    outNames=[""] + ext_names[1:-3] + ["", "", ""],
-                    **pdf_args,
-                )
-
-                tmp_pdf_args = pdf_args.copy()
-                tmp_pdf_args["mirror"] = True
-                self.datagroups.addSystematic(
-                    pdf_hist_ext,
-                    outNames=[""] * (len(ext_names) - 3) + ext_names[-3:],
-                    **tmp_pdf_args,
-                )
         else:
             self.datagroups.addSystematic(
                 pdf_hist, skipEntries=[{pdf_ax: "^pdf0[a-z]*"}], **pdf_args
@@ -1153,6 +1224,21 @@ class TheoryHelper(object):
                     **tmp_pdf_args,
                 )
 
+    def _sidecar_corr_hist(self, kind):
+        """The correction hist of the theoryCorr entry `<stem>_<kind>` whose stem is
+        the nominal correction or a prefix of it ending at a "_", e.g.
+        `X_N2LO_pdfas` for the nominal `X_N2LO_adcorr`. None if there is none."""
+        nominal = self.corr_hist_name.removesuffix(self._corr_sep + "Corr")
+        hits = [
+            c
+            for c in self.datagroups.args_from_metadata("theoryCorr")
+            if c.endswith("_" + kind)
+            and (nominal + "_").startswith(c.removesuffix("_" + kind) + "_")
+        ]
+        if len(hits) > 1:
+            raise RuntimeError(f"Several {kind} corrections for {nominal}: {hits}")
+        return hits[0] + self._corr_sep + "Corr" if hits else None
+
     def add_pdf_alphas_variation(
         self,
         noi=False,
@@ -1167,12 +1253,10 @@ class TheoryHelper(object):
         as_range = pdfInfo["alphasRange"]
 
         if self.as_from_corr:
-            asname = f"{self.corr_hist_name.replace(self._corr_sep + 'Corr', self._corr_sep + 'pdfas' + self._corr_sep + 'Corr')}"
+            asname = self._sidecar_corr_hist("pdfas")
             # alphaS from correction histograms only available for some pdf sets,
             # so fall back to CT18Z for other sets
-            if asname.replace(
-                self._corr_sep + "Corr", ""
-            ) not in self.datagroups.args_from_metadata("theoryCorr"):
+            if asname is None:
                 if self._corr_sep == "_":
                     asname = "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfas_Corr"
                 else:
@@ -1181,8 +1265,8 @@ class TheoryHelper(object):
                     self._corr_sep + "Corr", ""
                 ) in self.datagroups.args_from_metadata("theoryCorr"):
                     logger.warning(
-                        f"AlphaS correction histogram {asname} not found in theoryCorrs. "
-                        "Falling back to default alphaS corrections scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfasCorr."
+                        f"No pdfas correction for {self.corr_hist_name} in theoryCorrs. "
+                        f"Falling back to the default alphaS corrections {asname}."
                     )
                     pdf = "ct18z"
                     pdfInfo = theory_utils.pdf_info_map("Zmumu_2016PostVFP", pdf)
@@ -1191,8 +1275,8 @@ class TheoryHelper(object):
                     as_range = theory_utils.pdfMap[pdf]["alphasRange"]
                 else:
                     raise RuntimeError(
-                        f"AlphaS correction histogram {asname} not found in theoryCorrs. "
-                        "Cannot add alphaS uncertainty!"
+                        f"No pdfas correction for {self.corr_hist_name} in theoryCorrs, "
+                        f"nor the fallback {asname}. Cannot add alphaS uncertainty!"
                     )
         else:
             asname = f"{pdfName}alphaS{as_range}"
@@ -1270,6 +1354,10 @@ class TheoryHelper(object):
                 as_args["skipEntries"] = [{"vars": ".*0118"}]
 
         logger.info(f"Using alphaS variation {asname}, applying scaling of {scale}")
+        if self.as_from_corr:
+            self.substitute_weight_hists(
+                asname, f"{pdfName}alphaS{as_range}", "alphasVar"
+            )
         self.datagroups.addSystematic(**as_args)
 
     def add_transition_fo_scale_uncertainties(self, transition=True, scale=True):
@@ -1328,13 +1416,43 @@ class TheoryHelper(object):
         pdfs = self.datagroups.args_from_metadata("pdfs")
         theory_corrs = self.datagroups.args_from_metadata("theoryCorr")
 
-        corrs_oldnp = ["scetlib_dyturboMSHT20mcrange", "scetlib_dyturboMSHT20mcrange"]
+        corrs_oldnp = ["scetlib_dyturboMSHT20mbrange", "scetlib_dyturboMSHT20mcrange"]
         corrs_newnp = [
-            "scetlib_dyturbo_LatticeNP_MSHT20mbrange_N3p0LL_N2LO_pdfvars",
-            "scetlib_dyturbo_LatticeNP_MSHT20mcrange_N3p0LL_N2LO_pdfvars",
+            self.args.mbCorr
+            or "scetlib_dyturbo_LatticeNP_MSHT20mbrange_N3p0LL_N2LO_pdfvars",
+            self.args.mcCorr
+            or "scetlib_dyturbo_LatticeNP_MSHT20mcrange_N3p0LL_N2LO_pdfvars",
         ]
         has_old_corrs = all(corr in theory_corrs for corr in corrs_oldnp)
         has_new_corrs = all(corr in theory_corrs for corr in corrs_newnp)
+        if (self.args.mbCorr or self.args.mcCorr) and not has_new_corrs:
+            missing = [
+                f"{corr} ({flag}{'' if given else ' default'})"
+                for corr, flag, given in zip(
+                    corrs_newnp,
+                    ("--mbCorr", "--mcCorr"),
+                    (self.args.mbCorr, self.args.mcCorr),
+                )
+                if corr not in theory_corrs
+            ]
+            raise RuntimeError(
+                f"Not in the theoryCorr metadata: {', '.join(missing)}. "
+                "Cannot add the mb(c) mass uncertainty!"
+            )
+        newnp_hists = [f"{c}{self._corr_sep}CorrByHelicity" for c in corrs_newnp]
+        if self.args.mbCorr or self.args.mcCorr:
+            stored = [r.get("output", {}) for r in self.datagroups.results.values()]
+            unstored = [
+                h
+                for h in newnp_hists
+                if not any(f"{self.datagroups.nominalName}_{h}" in o for o in stored)
+            ]
+            if unstored or not self.use_hels("PDFquarkMass"):
+                raise RuntimeError(
+                    "--mbCorr/--mcCorr select helicity-smoothed new-NP corrections only "
+                    f"(missing: {unstored or 'PDFquarkMass from helicities'}); with the "
+                    "flags unset the legacy pair or MiNNLO is used."
+                )
 
         from_minnlo = not (has_new_corrs or (has_old_corrs and "msht20" in pdfs[0]))
 
@@ -1365,7 +1483,7 @@ class TheoryHelper(object):
                 bhist = "pdfMSHT20mbrange"
         elif has_new_corrs:
             if self.use_hels("PDFquarkMass"):
-                bhist = "scetlib_dyturbo_LatticeNP_MSHT20mbrange_N3p0LL_N2LO_pdfvars_CorrByHelicity"
+                bhist, chist = newnp_hists
             else:
                 raise ValueError(
                     "Taking the mb variations from a new-NP theory correction is only supported when done via helicities."
@@ -1385,7 +1503,7 @@ class TheoryHelper(object):
         )
 
         self.datagroups.addSystematic(
-            bhist.replace("brange", "crange"),
+            chist if has_new_corrs else bhist.replace("brange", "crange"),
             processes=self.samples,
             systAxes=[syst_ax],
             symmetrize=self.pdf_symmetrize,

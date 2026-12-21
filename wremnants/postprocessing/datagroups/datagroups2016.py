@@ -9,9 +9,16 @@ logger = logging.child_logger(__name__)
 
 # Groups of several processes, by the prefixes of their member names. They pool the
 # MC statistics of their components into one template per bin; each systematic keeps
-# acting on the components it is defined for (Datagroups.resolveProcesses).
+# acting on the components it is defined for (Datagroups.resolveProcesses). A member
+# whose name matches the prefixes of several components goes to the one with the
+# longest matching prefix.
 merged_groups = {
-    "Z": {"Zmumu": ["Zmumu"], "Ztautau": ["Ztautau"]},
+    "Z": {
+        "Zmumu": ["Zmumu"],
+        "Ztautau": ["Ztautau"],
+        # 2 m_mu < m < 10 GeV, no QCD theory corrections, its own MiNNLO scale uncertainties
+        "ZmumuLowMass": ["Zmumu2to10", "Zmumu0p2to2"],
+    },
     "W": {
         "Wmunu": ["Wplusmunu", "Wminusmunu", "Wmunu"],
         "Wtaunu": ["Wplustaunu", "Wminustaunu"],
@@ -22,6 +29,15 @@ merged_groups = {
     },
     # gamma q -> V q' and gamma gamma -> l l, with separate normalization uncertainties
     "PhotonInduced": {"PhotonInducedQG": ["QG"], "PhotonInducedGG": ["GG"]},
+    # prompt onia -> mu mu, part of what the fakes absorb otherwise: one component per
+    # resonance, each with its own normalization uncertainty
+    "Quarkonia": {
+        "Upsilon1S": ["Upsilon1S"],
+        "Upsilon2S": ["Upsilon2S"],
+        "Upsilon3S": ["Upsilon3S"],
+        "JPsi": ["JPsi"],
+        "Psi2S": ["Psi2S"],
+    },
 }
 
 
@@ -31,6 +47,27 @@ def add_merged_group(dg, name, split=False):
         c: dg.get_members_from_results(startswith=prefixes)
         for c, prefixes in merged_groups[name].items()
     }
+
+    def longest_prefix(c, member):
+        return max(
+            (len(x) for x in merged_groups[name][c] if member.startswith(x)), default=-1
+        )
+
+    # each member only in the component with its longest matching prefix
+    for c, members in components.items():
+        for m in list(members):
+            if any(
+                longest_prefix(o, m) > longest_prefix(c, m)
+                for o in components
+                if o != c and m in components[o]
+            ):
+                del members[m]
+    components = {c: members for c, members in components.items() if members}
+    if not components:
+        # e.g. auxiliary samples that were not loaded: an empty group has no
+        # histograms and would break the fit setup
+        logger.debug(f"No members for the merged group {name}, it is not added")
+        return
     if split:
         for c, members in components.items():
             dg.addGroup(c, members=members)
@@ -38,7 +75,7 @@ def add_merged_group(dg, name, split=False):
     dg.addGroup(
         name,
         members={k: v for members in components.values() for k, v in members.items()},
-        components={c: list(members) for c, members in components.items() if members},
+        components={c: list(members) for c, members in components.items()},
     )
 
 
@@ -67,6 +104,7 @@ def make_datagroups_2016(
     )
     add_merged_group(dg, "Z", split=split("Z"))
     add_merged_group(dg, "PhotonInduced", split=split("PhotonInduced"))
+    add_merged_group(dg, "Quarkonia", split=split("Quarkonia"))
 
     if pseudodata_pdfset:
         dg.addGroup(
@@ -85,7 +123,16 @@ def make_datagroups_2016(
         dg.addGroup(
             "Other",
             members=dg.get_members_from_results(
-                not_startswith=["Zmumu", "Ztautau", "QCD", "GG", "QG"]
+                not_startswith=[
+                    "Zmumu",
+                    "Ztautau",
+                    "QCD",
+                    "GG",
+                    "QG",
+                    "Upsilon",
+                    "JPsi",
+                    "Psi2S",
+                ]
             ),
         )
 

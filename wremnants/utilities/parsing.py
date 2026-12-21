@@ -2,6 +2,7 @@ import argparse
 import os
 
 from wremnants.utilities import binning, common, samples
+from wremnants.vacuum_polarization import DEFAULT_TABLE
 from wums import logging
 
 # choices for legend padding
@@ -203,6 +204,24 @@ def common_parser(analysis_label=""):
         ],
         help="Add EW theory corrections without modifying the default theoryCorr list. Will be appended to args.theoryCorr",
     )
+    vp_group = parser.add_mutually_exclusive_group()
+    vp_group.add_argument(
+        "--dyVacuumPolarization",
+        nargs="?",
+        default=str(DEFAULT_TABLE),
+        const=str(DEFAULT_TABLE),
+        metavar="CSV",
+        help="Apply the SCETlib continuum photon rate weight to low-mass MiNNLO "
+        "dimuon DY (m < 50 GeV) at the LHE dimuon mass. The bundled "
+        "table is used by default. Supply a CSV to override it.",
+    )
+    vp_group.add_argument(
+        "--noDyVacuumPolarization",
+        dest="dyVacuumPolarization",
+        action="store_const",
+        const=None,
+        help="Disable the low-mass dimuon DY vacuum-polarization correction.",
+    )
     parser.add_argument(
         "--skipByHelicityCorrection",
         action="store_true",
@@ -395,6 +414,23 @@ def common_parser(analysis_label=""):
     )
     parser.add_argument(
         "--randomSeedForToys", type=int, default=0, help="random seed for toys"
+    )
+    parser.add_argument(
+        "--mcStatFolds",
+        type=int,
+        default=0,
+        help="If > 1, the MC histograms of the fit, the nominal and its systematic "
+        "variations, get an extra axis that splits the generated events into this "
+        "many MC-stat folds (by a hash of run, lumi and event number), for the "
+        "two-half / k-fold MC-stat de-biasing in rabbit (setupRabbit.py "
+        "--mcStatFolds, rabbit --mcStatDebias kfold). The histograms grow by "
+        "this factor, in memory and in the output",
+    )
+    parser.add_argument(
+        "--mcStatFoldSeed",
+        type=int,
+        default=0,
+        help="Seed of the hash that assigns the events to MC-stat folds",
     )
 
     if for_reco_highPU:
