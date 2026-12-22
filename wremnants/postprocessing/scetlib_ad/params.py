@@ -37,6 +37,26 @@ EXPLICIT_NAMES = {
     "scale_x3": "resumTransition3",
 }
 
+# Heavy-quark (massive b/c) nuisances, registered by a cache built with
+# ``[Heavy_quarks] heavy_quark_nuisances = yes`` (SCETlib ad_context.cpp
+# ``_build_registry``). All are unit nuisances (theta = +-1 is the recommended
+# variation) with central 0, so they keep their SCETlib names, need no REPARAM
+# entry, and get sigma = 1 (not in FREE_PARAMS).
+#   hq_tnp_{cs,cusp,beam,primary2}_{b,c}   the heavy-quark TNPs (primary2 only
+#                                           at fixed order >= NNLO, _c only with
+#                                           a massive charm)
+#   hq_blend, hq_blend_c                   the regime IV/V window positions
+#                                           (heavy_quark_blend_nuisances = yes)
+#   hq_mum_b, hq_mum_c                     the matching scales mu_m x 2^theta
+#                                           (heavy_quark_mum_nuisances = yes)
+HQ_TNP_KINDS = ("cs", "cusp", "beam", "primary2")
+HQ_FLAVOURS = ("b", "c")
+HQ_TNP_NAMES = tuple(f"hq_tnp_{k}_{q}" for k in HQ_TNP_KINDS for q in HQ_FLAVOURS)
+HQ_WINDOW_NAMES = ("hq_blend", "hq_blend_c")
+HQ_MATCHING_SCALE_NAMES = ("hq_mum_b", "hq_mum_c")
+HQ_NAMES = HQ_TNP_NAMES + HQ_WINDOW_NAMES + HQ_MATCHING_SCALE_NAMES
+EXPLICIT_NAMES.update((n, n) for n in HQ_NAMES)
+
 # TNPs: ``tnp_gamma_cusp`` -> ``resumTNP_gamma_cusp``, matching the setupRabbit
 # group of the TNP templates so grouped impacts stay comparable.
 TNP_PREFIX_IN = "tnp_"
@@ -323,6 +343,14 @@ IMPACT_GROUP_MEMBERS = {
         "resumTransition2",
         "resumTransition3",
     ),
+    # Heavy-quark nuisances: all of them, and finer groups that partition it.
+    "scetlibHQ": HQ_NAMES,
+    **{
+        f"scetlibHQ{k}": tuple(f"hq_tnp_{k}_{q}" for q in HQ_FLAVOURS)
+        for k in HQ_TNP_KINDS
+    },
+    "scetlibHQwindows": HQ_WINDOW_NAMES,
+    "scetlibHQmatchingScales": HQ_MATCHING_SCALE_NAMES,
 }
 
 
@@ -379,9 +407,14 @@ CORR_ANCHOR_KEYS = {
 # Central values fixed by how SCETlib registers the parameter: the scale factors
 # multiply the runcard's kappafo / kappaf (in CORR_REFUSE_KEYS), so 1 is the
 # runcard's own choice; pdfEig* are 0 (handled in :func:`structural_central`).
+# The heavy-quark nuisances are centred at 0, the native evaluation. (SCETlib's
+# runcard can shift the TNPs for named variations, [Heavy_quarks]
+# bottom_mass_tnp_*, default 0; a correction made without [Heavy_quarks]
+# records nothing, so 0 is stated here.)
 STRUCTURAL_CENTRAL = {
     "resumScaleMuR": 1.0,
     "resumScaleMuF": 1.0,
+    **{n: 0.0 for n in HQ_NAMES},
 }
 
 # --- QED ISR settings ---------------------------------------------------------

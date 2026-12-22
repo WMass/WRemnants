@@ -127,6 +127,7 @@ jobs:
           scripts/tests/test_bsm_theory_weights.py
           scripts/tests/test_np_damping_wall_c2.py
           scripts/tests/test_np_softplus.py
+          scripts/tests/test_scetlib_ad_hq_names.py
 
   setenv:
     runs-on: [self-hosted, linux, x64]
