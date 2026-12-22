@@ -149,6 +149,22 @@ class SCETlibADParamModel(ParamModel):
             cache=<cache>.npz conf=<runcard>.conf gen_level=1 [key=value ...]
     """
 
+    # rabbit --minimizerParamModelCurvature approximate: SCETlib's own second
+    # derivatives are taken as zero while the minimiser iterates (they are
+    # ~90 % of a fit's time); the fold, normalisation and NP functions keep
+    # their exact TF curvature, and so does everything outside a minimisation.
+    has_curvature_approximation = True
+
+    def approximate_curvature(self):
+        """Context manager (rabbit ParamModel interface): inside it the
+        cached cross section returns zero second derivatives to the tape;
+        values and first derivatives are unchanged. Restores the previous
+        state on exit. The switch lives on the shared loaded function, so it
+        is shared by every copy of this model by design, and concurrent
+        minimisations from different threads must not enter it (rabbit's
+        minimisations are sequential)."""
+        return self.core.second_order(False)
+
     @classmethod
     def parse_args(cls, indata, *args, **kwargs):
         """``key=value`` spec tokens, typed off the ``__init__`` default.
